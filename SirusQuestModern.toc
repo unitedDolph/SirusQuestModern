@@ -4,7 +4,7 @@
 ## Notes: Retail-style quest tracker, world map, minimap pins, navigation and automatic quest mob nameplate highlighting for Sirus 3.3.5a.
 ## Notes-ruRU: Современный трекер, карта, точки объектов на миникарте, навигация и подсветка квестовых мобов для Sirus 3.3.5a (Neverest x3).
 ## Author: unitedDolph
-## Version: 1.3.0
+## Version: 1.3.1
 ## X-Sirus-Update: https://github.com/unitedDolph/SirusQuestModern/tree/main
 ## X-Sirus-Category: 13
 ## SavedVariables: SirusQuestModernDB

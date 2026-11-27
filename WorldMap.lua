@@ -33,6 +33,24 @@ local labels = {
 -- with an identical obsidian+gold+'!'+emerald-arc fallback before client restart indexes PinIcon.tga
 local function styleObjectAddonIcon(pin, sz, alpha)
     pin:SetSize(sz, sz)
+    -- Bright golden outer glow halo while static quest object has not yet been picked up
+    if A.db and A.db.worldGlow ~= false then
+        if not pin.objGlow then
+            pin.objGlow = pin:CreateTexture(nil, "BACKGROUND")
+            pin.objGlow:SetTexture("Interface\\WorldMap\\QuestPoiGlow")
+            if pin.objGlow.SetBlendMode then
+                pin.objGlow:SetBlendMode("ADD")
+            end
+        end
+        local glowSz = math.floor(sz * 1.9 + 0.5)
+        pin.objGlow:SetSize(glowSz, glowSz)
+        pin.objGlow:ClearAllPoints()
+        pin.objGlow:SetPoint("CENTER", pin, "CENTER", 0, 0)
+        pin.objGlow:SetVertexColor(1.00, 0.86, 0.24, 0.88 * (alpha or 1))
+        pin.objGlow:Show()
+    elseif pin.objGlow then
+        pin.objGlow:Hide()
+    end
     if not pin.sqmIcon then
         pin.sqmIcon = pin:CreateTexture(nil, "OVERLAY")
         pin.sqmIcon:SetAllPoints()
@@ -88,6 +106,7 @@ local function styleObjectAddonIcon(pin, sz, alpha)
 end
 
 local function clearCustomPinArt(pin)
+    if pin.objGlow then pin.objGlow:Hide() end
     if pin.sqmIcon then pin.sqmIcon:Hide() end
     if pin.emblemSpear then pin.emblemSpear:Hide() end
     if pin.emblemArc then pin.emblemArc:Hide() end
@@ -349,6 +368,19 @@ local function readNative()
     end
 end
 
+local function isSpotAlreadyLooted(questID, pt)
+    if not pt or pt.kind ~= "object" then return false end
+    local spots = A.lootedObjectSpots and A.lootedObjectSpots[questID]
+    if not spots then return false end
+    for _, s in ipairs(spots) do
+        if s.map == pt.map and (s.floor or 0) == (pt.floor or 0)
+            and math.abs(s.x - pt.x) <= 0.016 and math.abs(s.y - pt.y) <= 0.016 then
+            return true
+        end
+    end
+    return false
+end
+
 function A:MapPoints(id)
     local points = {}
     local quest = id and self.byID[id]
@@ -357,7 +389,7 @@ function A:MapPoints(id)
     local nat = native[id]
     for _, p in ipairs(self:GetPoints(id) or {}) do
         if type(p.map) == "number" and p.map > 0 and colors[p.kind] and
-                self:ValidMapPosition(p.x, p.y) then
+                self:ValidMapPosition(p.x, p.y) and not isSpotAlreadyLooted(id, p) then
             points[#points + 1] = p
             if nat and p.map == nat.map and (p.floor or 0) == (nat.floor or 0) then
                 hasExactOnNativeMap = true
@@ -367,17 +399,19 @@ function A:MapPoints(id)
     if nat and nat.kind == "area" and not quest.complete then
         local subPts = extractBlobSubPoints(quest, nat.map, nat.floor or 0)
         for _, sp in ipairs(subPts) do
-            local dup = false
-            for _, ep in ipairs(points) do
-                if ep.map == sp.map and (ep.floor or 0) == (sp.floor or 0)
-                    and math.abs(ep.x - sp.x) < 0.015 and math.abs(ep.y - sp.y) < 0.015 then
-                    dup = true
-                    break
+            if not isSpotAlreadyLooted(id, sp) then
+                local dup = false
+                for _, ep in ipairs(points) do
+                    if ep.map == sp.map and (ep.floor or 0) == (sp.floor or 0)
+                        and math.abs(ep.x - sp.x) < 0.015 and math.abs(ep.y - sp.y) < 0.015 then
+                        dup = true
+                        break
+                    end
                 end
-            end
-            if not dup then
-                points[#points + 1] = sp
-                hasExactOnNativeMap = true
+                if not dup then
+                    points[#points + 1] = sp
+                    hasExactOnNativeMap = true
+                end
             end
         end
     end
@@ -1338,6 +1372,56 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
     for i = shown + 1, #pool do pool[i]:Hide() end
 end
 
+local stockSoloResetBtn
+
+local function applyStockWorldMapSoloCanvasFilter()
+    if not stockVisible() then
+        if stockSoloResetBtn then stockSoloResetBtn:Hide() end
+        return
+    end
+    local solo = A.db and A.db.soloQuest
+    if solo and A.byID[solo] then
+        -- Hide other quests' blobs & map-canvas POI pins ONLY on the map canvas (keeping right-side quest list 100% full!)
+        if _G.WorldMapBlobFrame and _G.WorldMapBlobFrame.DrawQuestBlob then
+            for _, q in ipairs(A.quests or {}) do
+                if q.id ~= solo then
+                    pcall(_G.WorldMapBlobFrame.DrawQuestBlob, _G.WorldMapBlobFrame, q.id, false)
+                end
+            end
+        end
+        for bType = 1, 4 do
+            for bIdx = 1, 25 do
+                local mapPoi = _G["poiWorldMapPOIFrame" .. bType .. "_" .. bIdx]
+                if mapPoi and mapPoi.IsShown and mapPoi:IsShown() then
+                    local qid = tonumber(mapPoi.questId) or (mapPoi.quest and tonumber(mapPoi.quest.questId))
+                    if qid and qid ~= solo then
+                        mapPoi:Hide()
+                    end
+                end
+            end
+        end
+        local swapMapPoi = _G["poiWorldMapPOIFrame_Swap"]
+        if swapMapPoi and swapMapPoi.IsShown and swapMapPoi:IsShown() then
+            local sqid = tonumber(swapMapPoi.questId) or (swapMapPoi.quest and tonumber(swapMapPoi.quest.questId))
+            if sqid and sqid ~= solo then swapMapPoi:Hide() end
+        end
+        if _G.WorldMapDetailFrame then
+            if not stockSoloResetBtn then
+                stockSoloResetBtn = U.Button(_G.WorldMapPOIFrame or _G.WorldMapDetailFrame, "Соло-режим: Показать все квесты", 210, function()
+                    if A.ClearSoloMinimap then A:ClearSoloMinimap(false) end
+                end, 22)
+                stockSoloResetBtn:SetFrameStrata("FULLSCREEN_DIALOG")
+                stockSoloResetBtn:SetActive(true)
+            end
+            stockSoloResetBtn:ClearAllPoints()
+            stockSoloResetBtn:SetPoint("TOP", _G.WorldMapDetailFrame, "TOP", 0, -8)
+            stockSoloResetBtn:Show()
+        end
+    else
+        if stockSoloResetBtn then stockSoloResetBtn:Hide() end
+    end
+end
+
 local function updateStockWorldMapPins()
     if _G.WorldMapFrame and not _G.WorldMapFrame._sqmHideHooked and _G.WorldMapFrame.HookScript then
         _G.WorldMapFrame._sqmHideHooked = true
@@ -1350,6 +1434,7 @@ local function updateStockWorldMapPins()
     if _G.WorldMapDetailFrame then
         bindAltWaypointClick(_G.WorldMapButton or _G.WorldMapDetailFrame, _G.WorldMapDetailFrame)
     end
+    applyStockWorldMapSoloCanvasFilter()
     local detail = _G.WorldMapDetailFrame
     local host = _G.WorldMapPOIFrame or detail
     if A.db and A.db.minimapPins and stockVisible() and host and detail then

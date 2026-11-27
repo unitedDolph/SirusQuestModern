@@ -1,5 +1,5 @@
 local A = {
-    version = "1.3.0",
+    version = "1.3.1",
     quests = {},
     byID = {},
     byTitle = {},
@@ -7,6 +7,7 @@ local A = {
     npcQuests = {},
     tooltipChecked = {},
     completedQuests = {},
+    lootedObjectSpots = {},
     scans = 0,
     questStateRev = 0,
 }
@@ -58,17 +59,27 @@ end
 function A:ApplyWorldGlowSettings()
     if not self.db or not GetCVar or not SetCVar then return end
     if self.db.worldGlow then
-        -- Use subtle classic ground ring ("1") instead of bright thick ring ("2"),
-        -- disable OutlineQuestBoss ("0") so dead quest corpses never keep glowing in 3D world,
-        -- and use high-precision thin 1px outline ("2") instead of coarse wide outline ("1").
+        -- Enable bright Sirus 3D outline ("1") on static quest world objects/items until picked up,
+        -- paired with high-resolution crisp shader ("2") and subtle ground ring ("1").
+        -- Automatically turn off OutlineQuestBoss when all quests in the log are already complete.
+        local hasIncompleteQuest = (self.scans == 0)
+        if not hasIncompleteQuest then
+            for _, q in ipairs(self.quests or {}) do
+                if not q.complete and not q.failed then
+                    hasIncompleteQuest = true
+                    break
+                end
+            end
+        end
+        local wantOutlineBoss = hasIncompleteQuest and "1" or "0"
         if GetCVar("ObjectSelectionCircle") ~= "1" then
             pcall(SetCVar, "ObjectSelectionCircle", "1")
         end
         if GetCVar("ObjectSelectionCircleQuestBoss") ~= "1" then
             pcall(SetCVar, "ObjectSelectionCircleQuestBoss", "1")
         end
-        if GetCVar("OutlineQuestBoss") ~= "0" then
-            pcall(SetCVar, "OutlineQuestBoss", "0")
+        if GetCVar("OutlineQuestBoss") ~= wantOutlineBoss then
+            pcall(SetCVar, "OutlineQuestBoss", wantOutlineBoss)
         end
         if GetCVar("OutlineQuality") ~= "2" then
             pcall(SetCVar, "OutlineQuality", "2")
@@ -142,6 +153,13 @@ function A:LoadSettings()
     if type(db.savedWatches) ~= "table" then db.savedWatches = {} end
     if type(db.manualUnwatch) ~= "table" then db.manualUnwatch = {} end
     if type(db.soloQuest) ~= "number" or db.soloQuest <= 0 then db.soloQuest = nil end
+    -- Restore any quests that were hidden from quest lists by pre-1.3.1 solo watch removal
+    if not db.watchRestoreV131 then
+        db.watchRestoreV131 = true
+        db.soloQuest = nil
+        db.savedWatches = {}
+        db.manualUnwatch = {}
+    end
     self.db, SirusQuestModernDB = db, db
 end
 
@@ -282,7 +300,7 @@ local function liveLogIndex(quest)
 end
 
 function A:EnsureQuestsWatched()
-    if not self.db or self._updatingWatches or self.db.soloQuest then return end
+    if not self.db or self._updatingWatches then return end
     if not (IsQuestWatched and AddQuestWatch) then return end
     self._updatingWatches = true
     if SetCVar and GetCVar then
@@ -312,64 +330,37 @@ function A:EnsureQuestsWatched()
     self._updatingWatches = false
 end
 
+-- Solo mode NEVER removes other quests from QuestWatch so 100% of quests stay in ObjectiveTrackerFrame
+-- and WorldMapFrame's right-side quest list; solo filtering applies strictly to map/minimap pins & blobs.
 function A:ApplyMinimapWatchState()
     if not self.db or self._updatingWatches then return end
-    if not (IsQuestWatched and AddQuestWatch and RemoveQuestWatch) then return end
-    local solo = self.db.soloQuest
-    if not solo or not self.byID[solo] then return end
-    self._updatingWatches = true
-    if SetCVar and GetCVar and GetCVar("questPOI") == "0" then
-        pcall(SetCVar, "questPOI", "1")
-    end
-    for _, q in ipairs(self.quests) do
-        local idx = liveLogIndex(q)
-        if idx and idx > 0 then
-            local watched = IsQuestWatched(idx)
-            if q.id == solo then
-                if not watched then pcall(AddQuestWatch, idx) end
-            elseif watched then
-                pcall(RemoveQuestWatch, idx)
-            end
-        end
-    end
-    refreshNativeTracker()
-    self._updatingWatches = false
+    self:EnsureQuestsWatched()
 end
 
 function A:ClearSoloMinimap(silent)
     if not self.db or not self.db.soloQuest then return end
     self.db.soloQuest = nil
-    if IsQuestWatched and AddQuestWatch then
-        self._updatingWatches = true
-        local restored = 0
-        for qid in pairs(self.db.savedWatches or {}) do
-            local q = self.byID[qid]
-            local idx = liveLogIndex(q)
-            if idx and idx > 0 then
-                if not IsQuestWatched(idx) then pcall(AddQuestWatch, idx) end
-                restored = restored + 1
-            end
-        end
-        if restored == 0 then
-            local manual = self.db.manualUnwatch or {}
-            for _, q in ipairs(self.quests) do
-                local idx = liveLogIndex(q)
-                if idx and idx > 0 and not manual[q.id] and not IsQuestWatched(idx) then
-                    pcall(AddQuestWatch, idx)
-                end
-            end
-        end
-        self.db.savedWatches = {}
-        refreshNativeTracker()
-        self._updatingWatches = false
+    self.db.savedWatches = {}
+    self:EnsureQuestsWatched()
+    if _G.WorldMapFrame and _G.WorldMapFrame.IsShown and _G.WorldMapFrame:IsShown()
+        and type(_G.WorldMapFrame_UpdateQuests) == "function" then
+        pcall(_G.WorldMapFrame_UpdateQuests)
     end
     if not silent then self:RefreshViews() end
 end
 
 function A:ToggleSoloMinimap(questID)
     if not self.db or not questID then return end
+    -- Guard against OnClick + OnMouseUp firing on the exact same physical click (dt < 0.08s)
+    local now = type(GetTime) == "function" and tonumber(GetTime()) or nil
+    if now and self._lastSoloToggleTime and (now - self._lastSoloToggleTime) >= 0
+        and (now - self._lastSoloToggleTime) < 0.08 and self._lastSoloToggleID == questID then
+        return
+    end
     if not self.byID[questID] and self.ScanQuests then self:ScanQuests() end
     if not self.byID[questID] then return end
+    self._lastSoloToggleTime = now
+    self._lastSoloToggleID = questID
     -- Clicking a quest number always activates the Navigation Arrow onto this quest
     self.db.navigation = true
     self.forceShowArrow = true
@@ -379,25 +370,8 @@ function A:ToggleSoloMinimap(questID)
         self:ClearSoloMinimap(false)
         return
     end
-    if not self.db.soloQuest then
-        local saved = {}
-        local count = 0
-        if IsQuestWatched then
-            for _, q in ipairs(self.quests) do
-                local idx = liveLogIndex(q)
-                if idx and IsQuestWatched(idx) then
-                    saved[q.id] = true
-                    count = count + 1
-                end
-            end
-        end
-        if count == 0 then
-            for _, q in ipairs(self.quests) do saved[q.id] = true end
-        end
-        self.db.savedWatches = saved
-    end
     self.db.soloQuest = questID
-    self:ApplyMinimapWatchState()
+    self:EnsureQuestsWatched()
     self:RefreshViews()
 end
 
@@ -428,16 +402,53 @@ function A:PerformScan()
     if hadPriorScan then
         for k in pairs(prevSnap) do prevSnap[k] = nil end
         for _, q in ipairs(self.quests) do
-            local doneMap = {}
+            local doneMap, curMap = {}, {}
             for j, obj in ipairs(q.objectives) do
                 doneMap[j] = obj.done and true or false
+                curMap[j] = tonumber(obj.cur) or 0
             end
-            prevSnap[q.id] = { complete = q.complete, zone = q.zone, doneMap = doneMap }
+            prevSnap[q.id] = { complete = q.complete, zone = q.zone, doneMap = doneMap, curMap = curMap }
         end
     end
 
     if self.ScanQuests then self:ScanQuests() end
     self.scans = self.scans + 1
+
+    -- Track per-spot static object pickups: when an item objective's count increases, mark the static spot
+    -- at the player's current position as picked up so its bright highlight turns off immediately!
+    if hadPriorScan then
+        for _, q in ipairs(self.quests) do
+            local prev = prevSnap[q.id]
+            if q.complete or q.failed then
+                self.lootedObjectSpots[q.id] = nil
+            elseif prev then
+                local progressed = false
+                for j, obj in ipairs(q.objectives) do
+                    local prevCur = prev.curMap and prev.curMap[j] or 0
+                    local nowCur = tonumber(obj.cur) or 0
+                    if (nowCur > prevCur) or (obj.done and not prev.doneMap[j]) then
+                        progressed = true
+                        break
+                    end
+                end
+                if progressed and GetCurrentMapAreaID and GetPlayerMapPosition then
+                    if self.EnsureLivePlayerZone then self:EnsureLivePlayerZone() end
+                    local pMap = GetCurrentMapAreaID()
+                    local pFloor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
+                    local px, py = GetPlayerMapPosition("player")
+                    if pMap and pMap > 0 and type(px) == "number" and type(py) == "number" and (px ~= 0 or py ~= 0) then
+                        self.lootedObjectSpots[q.id] = self.lootedObjectSpots[q.id] or {}
+                        local list = self.lootedObjectSpots[q.id]
+                        list[#list + 1] = { map = pMap, floor = pFloor, x = px, y = py }
+                    end
+                end
+            end
+        end
+        for qid in pairs(self.lootedObjectSpots) do
+            if not self.byID[qid] then self.lootedObjectSpots[qid] = nil end
+        end
+    end
+    self:ApplyWorldGlowSettings()
 
     if hadPriorScan and self.db and self.db.questToasts and self.ShowQuestToast then
         for _, q in ipairs(self.quests) do
@@ -600,17 +611,28 @@ local function resolveQuestIDFromLogIndex(questIndex)
     return (qid and qid > 0) and qid or nil
 end
 
+local poiSelectHooked = false
+
 local function bindTrackerPOIButton(btn)
-    if not btn or btn._sqmPOIBound or not btn.SetScript then return end
-    btn._sqmPOIBound = true
+    if not btn or not btn.SetScript then return end
+    if btn._sqmClickFn and btn.GetScript and btn:GetScript("OnClick") == btn._sqmClickFn then
+        return
+    end
     local prevClick = btn.GetScript and btn:GetScript("OnClick")
-    btn:SetScript("OnClick", function(self, mouseBtn)
-        local qid = tonumber(self.questId)
+    local wrapper
+    wrapper = function(self, mouseBtn)
+        local qid = tonumber(self.questId) or tonumber(self._sqmQuestId)
         if (not qid or qid <= 0) and self.quest and self.quest.questId then
             qid = tonumber(self.quest.questId)
         end
         if (not qid or qid <= 0) and self.GetParent and self:GetParent() then
-            qid = tonumber(self:GetParent().questId)
+            qid = tonumber(self:GetParent().questId) or tonumber(self:GetParent().id)
+        end
+        -- Selected yellow number uses poi<Parent>_Swap which always represents the currently selected/solo quest
+        if (not qid or qid <= 0) and self._name and tostring(self._name):find("_Swap", 1, true) then
+            qid = (A.db and A.db.soloQuest) or A.selected
+        elseif (not qid or qid <= 0) and self.GetName and self:GetName() and tostring(self:GetName()):find("_Swap", 1, true) then
+            qid = (A.db and A.db.soloQuest) or A.selected
         end
         if A.db and A.db.hookNativeTrackerNumbers and qid and qid > 0
             and not (IsShiftKeyDown and IsShiftKeyDown()) and mouseBtn ~= "RightButton" then
@@ -618,11 +640,13 @@ local function bindTrackerPOIButton(btn)
             A:ToggleSoloMinimap(qid)
             return
         end
-        if prevClick then return prevClick(self, mouseBtn) end
+        if prevClick and prevClick ~= wrapper then return prevClick(self, mouseBtn) end
         if type(_G.QuestObjectiveTrackerPOI_OnClick) == "function" then
             return _G.QuestObjectiveTrackerPOI_OnClick(self, mouseBtn)
         end
-    end)
+    end
+    btn._sqmClickFn = wrapper
+    btn:SetScript("OnClick", wrapper)
 end
 
 local function hookNarciQuestLogRows()
@@ -685,8 +709,10 @@ function A:InstallUniversalBridges()
         end
     end
 
-    -- Also bind already-created POI buttons and future POI buttons from QuestPOI_DisplayButton
+    -- Also bind already-created POI buttons (including _Swap selected-quest badges!) and future POI buttons
     for _, parentName in ipairs({ "QuestObjectiveTrackerContentsFrame", "WatchFrameLines", "WorldMapQuestScrollChildFrame" }) do
+        local swapBtn = _G["poi" .. parentName .. "_Swap"]
+        if swapBtn then bindTrackerPOIButton(swapBtn) end
         for bType = 1, 4 do
             for bIdx = 1, 25 do
                 local existing = _G["poi" .. parentName .. bType .. "_" .. bIdx]
@@ -702,6 +728,21 @@ function A:InstallUniversalBridges()
                 or parentName == "WorldMapQuestScrollChildFrame" then
                 local btn = _G["poi" .. tostring(parentName) .. tostring(buttonType) .. "_" .. tostring(buttonIndex)]
                 if btn then bindTrackerPOIButton(btn) end
+                local swapBtn = _G["poi" .. tostring(parentName) .. "_Swap"]
+                if swapBtn then bindTrackerPOIButton(swapBtn) end
+            end
+        end)
+    end
+    if not poiSelectHooked and type(hooksecurefunc) == "function" and type(_G.QuestPOI_SelectButton) == "function" then
+        poiSelectHooked = true
+        hooksecurefunc("QuestPOI_SelectButton", function(poiButton)
+            local qid = poiButton and (tonumber(poiButton.questId) or (poiButton.quest and tonumber(poiButton.quest.questId)))
+            for _, parentName in ipairs({ "QuestObjectiveTrackerContentsFrame", "WatchFrameLines", "WorldMapQuestScrollChildFrame" }) do
+                local swapBtn = _G["poi" .. parentName .. "_Swap"]
+                if swapBtn then
+                    if qid and qid > 0 then swapBtn._sqmQuestId = qid end
+                    bindTrackerPOIButton(swapBtn)
+                end
             end
         end)
     end
@@ -739,11 +780,25 @@ function A:InstallUniversalBridges()
     end
     if not worldMapRowClickHooked and type(hooksecurefunc) == "function" and type(_G.WorldMapQuestFrame_OnMouseUp) == "function" then
         worldMapRowClickHooked = true
-        hooksecurefunc("WorldMapQuestFrame_OnMouseUp", function(questFrame)
+        hooksecurefunc("WorldMapQuestFrame_OnMouseUp", function(questFrame, button)
+            if button == "RightButton" then return end
             local qid = questFrame and tonumber(questFrame.questId)
             if not qid or qid <= 0 then return end
-            if questFrame.ownPOI and questFrame.ownPOI.IsMouseOver and questFrame.ownPOI:IsMouseOver()
-                and not (IsShiftKeyDown and IsShiftKeyDown()) then
+            local swap = _G["poiWorldMapQuestScrollChildFrame_Swap"]
+            local overBadge = (questFrame.ownPOI and questFrame.ownPOI.IsMouseOver and questFrame.ownPOI:IsMouseOver())
+                or (swap and swap.IsShown and swap:IsShown() and swap.IsMouseOver and swap:IsMouseOver())
+            if not overBadge and GetCursorPosition and questFrame.GetLeft and questFrame.GetEffectiveScale then
+                local cx = GetCursorPosition()
+                local scale = questFrame:GetEffectiveScale() or 1
+                local left = questFrame:GetLeft()
+                if cx and left and scale > 0 then
+                    local relX = (cx / scale) - left
+                    if relX >= -4 and relX <= 34 then
+                        overBadge = true
+                    end
+                end
+            end
+            if overBadge and not (IsShiftKeyDown and IsShiftKeyDown()) then
                 A:ToggleSoloMinimap(qid)
             else
                 A.db.navigation = true
