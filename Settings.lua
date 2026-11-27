@@ -290,6 +290,9 @@ local function populateRightControls(parent, x, y, width)
     y = addToggle(parent, "Фильтр карты: Цветные области", x, y,
         function() return A.db.filters.area end,
         function(v) A.db.filters.area = v end, width)
+    y = addToggle(parent, "Фильтр карты: Доступные квесты (!)", x, y,
+        function() return A.db.filters.available ~= false end,
+        function(v) A.db.filters.available = v end, width)
 
     y = addSectionHeader(parent, "Интерфейс и Стиль Retail", x, y - 4, width)
     y = addStepper(parent, "Масштаб UI", x, y,
@@ -315,7 +318,7 @@ local function buildSettingsWindow()
     window = U.Panel("SirusQuestModernSettings", UIParent)
     window:Hide()
     window:SetFrameStrata("DIALOG")
-    window:SetSize(548, 590)
+    window:SetSize(548, 612)
     window:SetPoint("CENTER")
     window:EnableMouse(true)
     window:SetMovable(true)

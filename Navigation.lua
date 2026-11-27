@@ -1,20 +1,91 @@
 local A, U = SirusQuestModern, SirusQuestModern.UI
-local panel, arrow, title, status, counter, clearWayBtn, itemBtn
+local panel, arrowWidget, title, status, counter, clearWayBtn, itemBtn
 local quest, points, current = nil, {}, 0
 local pendingItemUpdate = false
+
+-- 2D Vector Compass Arrow built from guaranteed WHITE8X8 quads (0 external/missing BLP risk, works on /reload)
+local ARROW_SHAPE = {
+    { 10.5,  0.0, 3.6 },
+    {  7.8, -2.0, 4.0 }, {  7.8,  0.0, 4.2 }, {  7.8,  2.0, 4.0 },
+    {  5.0, -4.2, 4.0 }, {  5.0,  0.0, 4.2 }, {  5.0,  4.2, 4.0 },
+    {  2.2, -6.4, 3.8 }, {  2.2,  0.0, 4.0 }, {  2.2,  6.4, 3.8 },
+    { -1.2,  0.0, 4.0 },
+    { -4.6,  0.0, 4.0 },
+    { -8.0,  0.0, 3.8 },
+}
+
+function U.CreateVectorArrow(parent, dialSize, scaleFactor)
+    local sf = scaleFactor or 1
+    local holder = CreateFrame("Frame", nil, parent)
+    holder:SetSize(dialSize or 30, dialSize or 30)
+
+    local ring = holder:CreateTexture(nil, "BACKGROUND")
+    ring:SetAllPoints()
+    ring:SetTexture("Interface\\Buttons\\WHITE8X8")
+    ring:SetVertexColor(0.42, 0.34, 0.16, 0.55)
+
+    local bg = holder:CreateTexture(nil, "BORDER")
+    bg:SetPoint("TOPLEFT", 1, -1)
+    bg:SetPoint("BOTTOMRIGHT", -1, 1)
+    bg:SetTexture("Interface\\Buttons\\WHITE8X8")
+    bg:SetVertexColor(0.04, 0.05, 0.08, 0.92)
+
+    local shadows, fills = {}, {}
+    for i, node in ipairs(ARROW_SHAPE) do
+        local sz = node[3] * sf
+        local sh = holder:CreateTexture(nil, "ARTWORK")
+        sh:SetTexture("Interface\\Buttons\\WHITE8X8")
+        sh:SetSize(sz + 2, sz + 2)
+        sh:SetVertexColor(0.02, 0.03, 0.05, 0.95)
+        shadows[i] = sh
+
+        local fl = holder:CreateTexture(nil, "OVERLAY")
+        fl:SetTexture("Interface\\Buttons\\WHITE8X8")
+        fl:SetSize(sz, sz)
+        fl:SetVertexColor(0.98, 0.84, 0.32, 1)
+        fills[i] = fl
+    end
+
+    holder.visibleArrow = false
+
+    function holder:SetAngle(angle)
+        local fx, fy = math.sin(angle), math.cos(angle)
+        local rx, ry = math.cos(angle), -math.sin(angle)
+        for i, node in ipairs(ARROW_SHAPE) do
+            local along, across = node[1] * sf, node[2] * sf
+            local px = along * fx + across * rx
+            local py = along * fy + across * ry
+            shadows[i]:ClearAllPoints()
+            shadows[i]:SetPoint("CENTER", self, "CENTER", px, py)
+            shadows[i]:Show()
+            fills[i]:ClearAllPoints()
+            fills[i]:SetPoint("CENTER", self, "CENTER", px, py)
+            fills[i]:Show()
+        end
+        self.visibleArrow = true
+    end
+
+    function holder:SetColor(r, g, b, a)
+        for i = 1, #fills do
+            fills[i]:SetVertexColor(r, g, b, a or 1)
+        end
+    end
+
+    function holder:HideArrowGlyph()
+        for i = 1, #fills do
+            shadows[i]:Hide()
+            fills[i]:Hide()
+        end
+        self.visibleArrow = false
+    end
+
+    holder:SetAngle(0)
+    return holder
+end
 
 local function same(a, b)
     return a and b and a.map == b.map and (a.floor or 0) == (b.floor or 0)
         and a.x == b.x and a.y == b.y and a.kind == b.kind
-end
-
-local function rotate(angle)
-    -- Positive bearing is clockwise on a north-up map. Rotate sampled texture accordingly.
-    local c, s = math.cos(angle), math.sin(angle)
-    arrow:SetTexCoord(0.5 - 0.5 * c - 0.5 * s, 0.5 + 0.5 * s - 0.5 * c,
-                      0.5 - 0.5 * c + 0.5 * s, 0.5 + 0.5 * s + 0.5 * c,
-                      0.5 + 0.5 * c - 0.5 * s, 0.5 - 0.5 * s - 0.5 * c,
-                      0.5 + 0.5 * c + 0.5 * s, 0.5 - 0.5 * s + 0.5 * c)
 end
 
 local function resolveZoneSize(mapID, floor)
@@ -30,9 +101,21 @@ local function resolveZoneSize(mapID, floor)
 end
 
 local function update()
+    if panel then
+        local mapOpen = (_G.WorldMapFrame and _G.WorldMapFrame.IsVisible and _G.WorldMapFrame:IsVisible())
+            or (_G.SirusQuestModernMap and _G.SirusQuestModernMap.IsVisible and _G.SirusQuestModernMap:IsVisible())
+            or (_G.NarcissusSirus_QuestLog and _G.NarcissusSirus_QuestLog.IsVisible and _G.NarcissusSirus_QuestLog:IsVisible())
+        local targetStrata = mapOpen and "FULLSCREEN_DIALOG" or "HIGH"
+        if panel.GetFrameStrata and panel:GetFrameStrata() ~= targetStrata then
+            panel:SetFrameStrata(targetStrata)
+        end
+    end
+
+    if A.EnsureLivePlayerZone then A:EnsureLivePlayerZone() end
+
     local p = points[current]
-    arrow:Hide()
     if not p then
+        arrowWidget:HideArrowGlyph()
         status:SetTextColor(0.65, 0.68, 0.74)
         status:SetText("Координаты цели неизвестны")
         return
@@ -40,17 +123,21 @@ local function update()
     local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
     local mapID = GetCurrentMapAreaID and GetCurrentMapAreaID()
     if mapID ~= p.map or floor ~= (p.floor or 0) then
+        arrowWidget:SetColor(0.75, 0.68, 0.42, 0.55)
+        arrowWidget:SetAngle(0)
         status:SetTextColor(0.86, 0.75, 0.48)
-        status:SetText("Цель в другой зоне (ПКМ в трекере - карта)")
+        status:SetText("Цель в другой зоне (ПКМ - карта)")
         return
     end
     if floor > 0 and (not GetPlayerDungeonMapLevel or GetPlayerDungeonMapLevel() ~= floor) then
+        arrowWidget:HideArrowGlyph()
         status:SetTextColor(0.86, 0.75, 0.48)
         status:SetText("Этаж игрока не подтверждён")
         return
     end
     local x, y = GetPlayerMapPosition("player")
     if not A:ValidMapPosition(x, y) then
+        arrowWidget:HideArrowGlyph()
         status:SetTextColor(0.65, 0.68, 0.74)
         status:SetText("Позиция игрока недоступна")
         return
@@ -74,33 +161,40 @@ local function update()
             A:RefreshNavigation()
             return
         end
+        arrowWidget:SetColor(0.32, 0.96, 0.56, 1)
+        arrowWidget:SetAngle(0)
         status:SetTextColor(0.38, 0.94, 0.54)
         status:SetText("Вы у цели задания!")
         return
     end
     if w then
         local yds = math.floor(dist + 0.5)
-        if yds < 30 then
+        if p.kind == "waypoint" then
+            arrowWidget:SetColor(0.82, 0.56, 1.00, 1)
+            status:SetTextColor(0.88, 0.74, 1.00)
+        elseif yds < 35 then
+            arrowWidget:SetColor(0.30, 0.96, 0.56, 1)
             status:SetTextColor(0.42, 0.94, 0.56)
-        elseif yds < 120 then
+        elseif yds < 140 then
+            arrowWidget:SetColor(1.00, 0.84, 0.30, 1)
             status:SetTextColor(0.98, 0.86, 0.46)
         else
+            arrowWidget:SetColor(0.36, 0.90, 0.98, 1)
             status:SetTextColor(0.84, 0.88, 0.94)
         end
         status:SetText(string.format("%d ярд. | %.1f, %.1f", yds, p.x * 100, p.y * 100))
     else
+        arrowWidget:SetColor(1.00, 0.84, 0.30, 1)
         status:SetTextColor(0.84, 0.88, 0.94)
         status:SetText(string.format("Направление к точке (%.1f, %.1f)", p.x * 100, p.y * 100))
     end
-    local facing = GetPlayerFacing and GetPlayerFacing()
-    if facing then
-        rotate(math.atan2(dx, -dy) + facing)
-        arrow:Show()
-    end
+    local facing = GetPlayerFacing and GetPlayerFacing() or 0
+    arrowWidget:SetAngle(math.atan2(dx, -dy) + facing)
 end
 
 local function createPanel()
     panel = U.Panel("SirusQuestModernNavigation", UIParent)
+    panel:SetFrameStrata("HIGH")
     panel:SetSize(288, 56)
     panel:SetClampedToScreen(true)
     panel:SetMovable(true)
@@ -119,15 +213,17 @@ local function createPanel()
         end
     end)
     panel:SetScript("OnMouseUp", function(_, btn)
-        if btn == "RightButton" and A.ToggleSettings then
-            A:ToggleSettings()
+        if btn == "RightButton" then
+            if A.OpenMap and A.db and A.db.map then
+                A:OpenMap()
+            elseif A.ToggleSettings then
+                A:ToggleSettings()
+            end
         end
     end)
 
-    arrow = panel:CreateTexture(nil, "ARTWORK")
-    arrow:SetSize(30, 30)
-    arrow:SetPoint("LEFT", 8, 0)
-    arrow:SetTexture("Interface\\Minimap\\MinimapArrow")
+    arrowWidget = U.CreateVectorArrow(panel, 30, 1.0)
+    arrowWidget:SetPoint("LEFT", 8, 0)
 
     title = U.Text(panel, "GameFontNormal")
     title:SetPoint("TOPLEFT", 44, -9)
@@ -155,7 +251,7 @@ local function createPanel()
     local elapsed = 0
     panel:SetScript("OnUpdate", function(_, dt)
         elapsed = elapsed + (dt or 0)
-        if elapsed >= 0.12 then
+        if elapsed >= 0.06 then
             elapsed = 0
             update()
         end
@@ -263,15 +359,17 @@ combatWatcher:SetScript("OnEvent", function()
     if pendingItemUpdate then updateQuestItemButton() end
 end)
 
-function A:SetCustomWaypoint(mapID, floor, xNorm, yNorm, label)
+function A:SetCustomWaypoint(mapID, floor, xNorm, yNorm, label, isAvailableQuest)
     if not mapID or mapID <= 0 or not self:ValidMapPosition(xNorm, yNorm) then return false end
     local size = (not floor or floor == 0) and self.MapSizes and self.MapSizes[mapID]
+    if self.db then self.db.navigation = true end
     self.customWaypoint = {
         map = mapID,
         floor = floor or 0,
         x = xNorm,
         y = yNorm,
         kind = "waypoint",
+        isAvailableQuest = isAvailableQuest and true or false,
         label = label or string.format("Точка %.1f, %.1f", xNorm * 100, yNorm * 100),
         widthYards = size and size[1],
         heightYards = size and size[2],
@@ -280,6 +378,10 @@ function A:SetCustomWaypoint(mapID, floor, xNorm, yNorm, label)
     if self.RefreshMinimapPins then self:RefreshMinimapPins() end
     self:RefreshNavigation()
     return true
+end
+
+function A:IsArrowVisible()
+    return panel and panel:IsShown() and arrowWidget and arrowWidget.visibleArrow and true or false
 end
 
 function A:ClearCustomWaypoint()
@@ -293,7 +395,8 @@ end
 function A:RefreshNavigation()
     local compat = self.GetCompatState and self:GetCompatState() or {}
     local hasQuest = self.selected and self.byID[self.selected] ~= nil
-    if not self.db or not self.db.navigation or compat.skipArrow or (not hasQuest and not self.customWaypoint) then
+    local skip = compat.skipArrow and not self.forceShowArrow
+    if not self.db or not self.db.navigation or skip or (not hasQuest and not self.customWaypoint) then
         if panel then panel:Hide() end
         if itemBtn and not (InCombatLockdown and InCombatLockdown()) then itemBtn:Hide() end
         quest, points, current = nil, {}, 0

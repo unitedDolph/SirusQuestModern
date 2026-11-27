@@ -2,8 +2,11 @@ local A = SirusQuestModern
 local U = A.UI
 local WIDTH, HEIGHT = 1002, 668
 local VIEW_W, VIEW_H = 842, 488
-local view, scroll, canvas, blob, probeBlob, caption, note, zoomLabel, player
-local sideScroll, sideContent, sideSoloBtn
+local PIN_ICON_PATH = "Interface\\AddOns\\SirusQuestModern\\PinIcon"
+local AVAIL_ICON_PATH = "Interface\\GossipFrame\\AvailableQuestIcon"
+local view, scroll, canvas, blob, probeBlob, caption, note, zoomLabel, player, playerArrow
+local sideScroll, sideContent, sideSoloBtn, tabActiveBtn, tabAvailBtn, lvlFilterBtn
+local sideMode = "active"
 local tiles, pins, halos, sideRows, filterButtons, minimapPins, native = {}, {}, {}, {}, {}, {}, {}
 local zoom, drawn, drag, ownContext = 1
 local oldMap, oldFloor, oldContinent, lastMap, lastFloor, lastSelection
@@ -12,17 +15,84 @@ local INDOOR_MINIMAP_RADIUS = { [0] = 150.0, [1] = 120.0, [2] = 90.0, [3] = 60.0
 local colors = {
     mob = { 0.96, 0.36, 0.28 },
     npc = { 0.30, 0.92, 0.52 },
-    object = { 0.25, 0.92, 1.00 },
+    object = { 0.96, 0.80, 0.32 },
     area = { 1.00, 0.84, 0.30 },
     waypoint = { 0.78, 0.48, 1.00 },
+    available = { 1.00, 0.84, 0.18 },
 }
 local labels = {
     mob = "Противник",
     npc = "Сдача / NPC",
-    object = "Статичный объект / предмет",
+    object = "Предмет / объект задания",
     area = "Область задания",
     waypoint = "Путевая точка",
+    available = "Доступное задание",
 }
+
+-- Applies the minimalist SirusQuestModern addon icon (PinIcon.tga) to object pins,
+-- with an identical obsidian+gold+'!'+emerald-arc fallback before client restart indexes PinIcon.tga
+local function styleObjectAddonIcon(pin, sz, alpha)
+    pin:SetSize(sz, sz)
+    if not pin.sqmIcon then
+        pin.sqmIcon = pin:CreateTexture(nil, "OVERLAY")
+        pin.sqmIcon:SetAllPoints()
+    end
+    local loaded = pin.sqmIcon:SetTexture(PIN_ICON_PATH)
+    if loaded then
+        if pin.ring then pin.ring:Hide() end
+        if pin.core then pin.core:Hide() end
+        if pin.mark then pin.mark:Hide() end
+        if pin.icon then pin.icon:Hide() end
+        if pin.GetNormalTexture and pin:GetNormalTexture() then pin:GetNormalTexture():SetAlpha(0) end
+        if pin.emblemSpear then pin.emblemSpear:Hide() end
+        if pin.emblemArc then pin.emblemArc:Hide() end
+        pin.sqmIcon:SetVertexColor(1, 1, 1, alpha or 1)
+        pin.sqmIcon:Show()
+    else
+        pin.sqmIcon:Hide()
+        if pin.icon then pin.icon:Hide() end
+        if pin.ring then
+            pin.ring:SetVertexColor(0.86, 0.68, 0.28, alpha or 0.98)
+            pin.ring:Show()
+        end
+        if pin.core then
+            pin.core:SetVertexColor(0.06, 0.08, 0.12, alpha or 0.96)
+            pin.core:Show()
+        end
+        if pin.mark then
+            pin.mark:SetTexture(0.06, 0.08, 0.12, alpha or 0.96)
+            pin.mark:Show()
+        end
+        if pin.GetNormalTexture and pin:GetNormalTexture() then
+            pin:GetNormalTexture():SetAlpha(1)
+            pin:GetNormalTexture():SetVertexColor(0.86, 0.68, 0.28)
+        end
+        if not pin.emblemSpear then
+            pin.emblemSpear = pin:CreateTexture(nil, "OVERLAY")
+            pin.emblemSpear:SetTexture("Interface\\Buttons\\WHITE8X8")
+            pin.emblemArc = pin:CreateTexture(nil, "OVERLAY")
+            pin.emblemArc:SetTexture("Interface\\Buttons\\WHITE8X8")
+        end
+        pin.emblemSpear:SetSize(math.max(2, math.floor(sz * 0.20)), math.max(5, math.floor(sz * 0.46)))
+        pin.emblemSpear:ClearAllPoints()
+        pin.emblemSpear:SetPoint("CENTER", pin, "CENTER", 0, 1.5)
+        pin.emblemSpear:SetVertexColor(1.00, 0.84, 0.30, alpha or 1)
+        pin.emblemSpear:Show()
+
+        pin.emblemArc:SetSize(math.max(6, math.floor(sz * 0.56)), 2)
+        pin.emblemArc:ClearAllPoints()
+        pin.emblemArc:SetPoint("BOTTOM", pin, "BOTTOM", 0, 2)
+        pin.emblemArc:SetVertexColor(0.16, 0.92, 0.68, alpha or 1)
+        pin.emblemArc:Show()
+    end
+end
+
+local function clearCustomPinArt(pin)
+    if pin.sqmIcon then pin.sqmIcon:Hide() end
+    if pin.emblemSpear then pin.emblemSpear:Hide() end
+    if pin.emblemArc then pin.emblemArc:Hide() end
+    if pin.GetNormalTexture and pin:GetNormalTexture() then pin:GetNormalTexture():SetAlpha(1) end
+end
 
 local function floorNumber()
     return GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
@@ -234,8 +304,15 @@ local function ensureLivePlayerZone()
     end
 end
 
+function A:EnsureLivePlayerZone()
+    ensureLivePlayerZone()
+end
+
 local function readNative()
     ensureLivePlayerZone()
+    if SetCVar and GetCVar and GetCVar("questPOI") == "0" then
+        pcall(SetCVar, "questPOI", "1")
+    end
     native = {}
     for _, q in ipairs(A.quests or {}) do q.poiNum = nil end
     if not (QuestMapUpdateAllQuests and QuestPOIUpdateIcons and
@@ -307,6 +384,48 @@ function A:MapPoints(id)
     if nat then
         nat.isFallbackArea = (nat.kind == "area" and hasExactOnNativeMap) or false
         points[#points + 1] = nat
+    elseif #points == 0 then
+        -- Fallback for quests whose POI is in another zone or wasn't read yet
+        if quest.remotePOI == nil then
+            quest.remotePOI = false
+            if not stockVisible() and not (view and view:IsShown())
+                and GetQuestWorldMapAreaID and SetMapByID and QuestMapUpdateAllQuests and QuestPOIUpdateIcons and QuestPOIGetIconInfo then
+                local qMap, qFloor = GetQuestWorldMapAreaID(id)
+                if qMap and qMap > 0 then
+                    local prevMap = GetCurrentMapAreaID and GetCurrentMapAreaID()
+                    local prevFloor = floorNumber()
+                    pcall(SetMapByID, qMap)
+                    if qFloor and qFloor > 0 and SetDungeonMapLevel then pcall(SetDungeonMapLevel, qFloor) end
+                    pcall(QuestMapUpdateAllQuests)
+                    pcall(QuestPOIUpdateIcons)
+                    local _, rx, ry = QuestPOIGetIconInfo(id)
+                    local realAreaID = GetCurrentMapAreaID and GetCurrentMapAreaID() or (qMap + 1)
+                    if self:ValidMapPosition(rx, ry) then
+                        local rSize = (not qFloor or qFloor == 0) and self.MapSizes and self.MapSizes[realAreaID]
+                        quest.remotePOI = {
+                            map = realAreaID,
+                            floor = qFloor or 0,
+                            x = rx,
+                            y = ry,
+                            kind = quest.complete and "npc" or "area",
+                            label = quest.complete and "Сдача задания" or "Область выполнения",
+                            poi = true,
+                            widthYards = rSize and rSize[1],
+                            heightYards = rSize and rSize[2],
+                        }
+                    end
+                    if prevMap and prevMap > 0 then
+                        pcall(SetMapByID, prevMap - 1)
+                        if prevFloor and prevFloor > 0 and SetDungeonMapLevel then pcall(SetDungeonMapLevel, prevFloor) end
+                    elseif SetMapToCurrentZone then
+                        pcall(SetMapToCurrentZone)
+                    end
+                end
+            end
+        end
+        if type(quest.remotePOI) == "table" then
+            points[#points + 1] = quest.remotePOI
+        end
     end
     return points
 end
@@ -380,13 +499,30 @@ local function newPin()
     p.mark = p:CreateTexture(nil, "OVERLAY")
     p.mark:SetPoint("TOPLEFT", 2, -2)
     p.mark:SetPoint("BOTTOMRIGHT", -2, 2)
+    p.availTex = p:CreateTexture(nil, "OVERLAY")
+    p.availTex:SetAllPoints()
+    p.availTex:Hide()
     p:SetScript("OnClick", function(self)
+        if self.point and self.point.kind == "available" then
+            A:SetCustomWaypoint(self.point.map, self.point.floor or 0, self.point.x, self.point.y, self.point.label, true)
+            return
+        end
         A:SelectQuest(self.id)
         A:SetNavigationPoint(self.id, self.point)
     end)
     p:SetScript("OnEnter", function(self)
-        if not GameTooltip then return end
+        if not GameTooltip or not self.point then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:ClearLines()
+        if self.point.kind == "available" then
+            local lvl = self.point.level and ("[" .. self.point.level .. (self.point.daily and "*" or "") .. "] ") or ""
+            GameTooltip:SetText(lvl .. (self.point.title or "Доступное задание"), 1, 0.88, 0.32)
+            GameTooltip:AddLine("Выдаёт: " .. (self.point.giver or "Квестодатель"), 0.90, 0.94, 0.98, true)
+            GameTooltip:AddLine(string.format("Координаты: %.1f, %.1f", self.point.x * 100, self.point.y * 100), 0.65, 0.78, 0.92)
+            GameTooltip:AddLine("ЛКМ: Направить стрелку-навигатор к квестодателю", 0.42, 0.94, 0.58)
+            GameTooltip:Show()
+            return
+        end
         local q = A.byID[self.id]
         GameTooltip:SetText(q and q.title or "Задание", 1, 0.90, 0.55)
         GameTooltip:AddLine(self.point.label or labels[self.point.kind], 0.88, 0.90, 0.94, true)
@@ -430,9 +566,9 @@ local function drawPins()
                 local spanH = math.max(0.055, (maxY - minY) + 0.045) * canvas:GetHeight()
                 h:SetSize(spanW, spanH)
                 if selected then
-                    h:SetTexture(0.98, 0.80, 0.24, 0.20)
+                    h:SetTexture(0.98, 0.80, 0.24, 0.16)
                 else
-                    h:SetTexture(0.24, 0.68, 0.95, 0.09)
+                    h:SetTexture(0.24, 0.68, 0.95, 0.08)
                 end
                 at(h, cx, cy)
                 h:Show()
@@ -444,17 +580,22 @@ local function drawPins()
                 index = index + 1
                 local p = pins[index] or newPin()
                 pins[index], p.id, p.point = p, quest.id, point
-                local c = colors[point.kind]
-                p.mark:SetTexture(c[1], c[2], c[3], 1)
+                p.availTex:Hide()
                 if point.kind == "object" then
-                    p:GetNormalTexture():SetVertexColor(1, 0.88, 0.28)
-                elseif selected then
-                    p:GetNormalTexture():SetVertexColor(1, 0.90, 0.45)
+                    styleObjectAddonIcon(p, selected and 20 or 16, 1)
                 else
-                    p:GetNormalTexture():SetVertexColor(0.08, 0.08, 0.10)
+                    clearCustomPinArt(p)
+                    local c = colors[point.kind]
+                    p.mark:SetTexture(c[1], c[2], c[3], 1)
+                    p.mark:Show()
+                    if selected then
+                        p:GetNormalTexture():SetVertexColor(1, 0.90, 0.45)
+                    else
+                        p:GetNormalTexture():SetVertexColor(0.08, 0.08, 0.10)
+                    end
+                    local sz = selected and 14 or 10
+                    p:SetSize(sz, sz)
                 end
-                local sz = point.kind == "object" and (selected and 16 or 12) or (selected and 14 or 10)
-                p:SetSize(sz, sz)
                 p:SetFrameLevel(canvas:GetFrameLevel() + (point.kind == "object" and 7 or (selected and 6 or 4)))
                 at(p, point.x, point.y)
                 p:Show()
@@ -462,12 +603,39 @@ local function drawPins()
         end
         end
     end
+
+    -- Questie-style Available Quests (!) markers on the addon map
+    if not solo and A.db and A.db.filters.available ~= false and A.GetAvailableQuests then
+        for _, aq in ipairs(A:GetAvailableQuests(map, floor)) do
+            index = index + 1
+            local p = pins[index] or newPin()
+            pins[index], p.id, p.point = p, aq.id, aq
+            clearCustomPinArt(p)
+            p.mark:Hide()
+            if p:GetNormalTexture() then p:GetNormalTexture():SetAlpha(0) end
+            p.availTex:SetTexture(AVAIL_ICON_PATH)
+            if aq.daily then
+                p.availTex:SetVertexColor(0.35, 0.88, 1.00, 1)
+            else
+                p.availTex:SetVertexColor(1, 1, 1, 1)
+            end
+            p.availTex:Show()
+            p:SetSize(16, 16)
+            p:SetFrameLevel(canvas:GetFrameLevel() + 5)
+            at(p, aq.x, aq.y)
+            p:Show()
+        end
+    end
+
     if A.customWaypoint and A.customWaypoint.map == map and (A.customWaypoint.floor or 0) == floor then
         index = index + 1
         local p = pins[index] or newPin()
         pins[index], p.id, p.point = p, A.selected, A.customWaypoint
+        clearCustomPinArt(p)
+        p.availTex:Hide()
         local c = colors.waypoint
         p.mark:SetTexture(c[1], c[2], c[3], 1)
+        p.mark:Show()
         p:GetNormalTexture():SetVertexColor(1, 0.95, 0.55)
         p:SetSize(16, 16)
         p:SetFrameLevel(canvas:GetFrameLevel() + 8)
@@ -476,99 +644,223 @@ local function drawPins()
     end
     for i = haloCount + 1, #halos do halos[i]:Hide() end
     for i = index + 1, #pins do pins[i]:Hide() end
-    note:SetText(index == 0 and "На текущей карте нет видимых маркеров заданий" or
-        (A.selected and A.byID[A.selected] and ("Выбрано: " .. A.byID[A.selected].title) or "Выберите задание в списке справа или на карте"))
+    note:SetText(index == 0 and "На карте нет видимых маркеров" or
+        (A.selected and A.byID[A.selected] and ("Выбрано: " .. A.byID[A.selected].title) or "Выберите квест в списке справа"))
 end
 
 local function refreshSidebar()
     if not sideContent then return end
+    local map, floor = GetCurrentMapAreaID(), floorNumber()
+    local availList = (A.GetAvailableQuests and A:GetAvailableQuests(map, floor)) or {}
+    local activeCount = 0
+    for _, q in ipairs(A.quests or {}) do
+        if not (A.db.hideComplete and q.complete) then activeCount = activeCount + 1 end
+    end
+
+    if tabActiveBtn then
+        tabActiveBtn:SetText("Активные (" .. activeCount .. ")")
+        tabActiveBtn:SetActive(sideMode == "active")
+    end
+    if tabAvailBtn then
+        tabAvailBtn:SetText("Доступные (" .. #availList .. ")")
+        tabAvailBtn:SetActive(sideMode == "available")
+    end
+
+    local hasSubBar = false
     if sideSoloBtn then
-        if A.db and A.db.soloQuest and A.byID[A.db.soloQuest] then
+        if sideMode == "active" and A.db and A.db.soloQuest and A.byID[A.db.soloQuest] then
             sideSoloBtn:Show()
+            hasSubBar = true
         else
             sideSoloBtn:Hide()
         end
     end
+    if lvlFilterBtn then
+        if sideMode == "available" then
+            lvlFilterBtn:SetText(A.db.showAllAvailableLevels and "Все уровни: ВКЛ" or "Все уровни: ВЫКЛ")
+            lvlFilterBtn:SetActive(A.db.showAllAvailableLevels and true or false)
+            lvlFilterBtn:Show()
+            hasSubBar = true
+        else
+            lvlFilterBtn:Hide()
+        end
+    end
+    if sideScroll then
+        sideScroll:ClearAllPoints()
+        sideScroll:SetPoint("TOPLEFT", 4, hasSubBar and -48 or -28)
+        sideScroll:SetPoint("BOTTOMRIGHT", -4, 4)
+    end
+
     local w = sideScroll:GetWidth() - 6
     sideContent:SetWidth(w)
     local y = 0
     local used = 0
-    for _, q in ipairs(A.quests) do
-        if not (A.db.hideComplete and q.complete) then
-            used = used + 1
-            local r = sideRows[used]
-            if not r then
-                r = CreateFrame("Button", nil, sideContent)
-                r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
-                r.bg = r:CreateTexture(nil, "BACKGROUND")
-                r.bg:SetAllPoints()
-                r.bg:SetTexture(0.36, 0.28, 0.11, 0.48)
-                r.bar = r:CreateTexture(nil, "OVERLAY")
-                r.bar:SetWidth(2)
-                r.bar:SetPoint("TOPLEFT", 0, -1)
-                r.bar:SetPoint("BOTTOMLEFT", 0, 1)
-                r.bar:SetTexture(0.96, 0.80, 0.34, 0.95)
 
-                local nb = CreateFrame("Button", nil, r, "SirusQuestModernButtonTemplate")
-                nb:SetSize(22, 16)
-                nb:SetPoint("TOPLEFT", 4, -4)
-                nb.label = nb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-                if nb.label.SetJustifyH then nb.label:SetJustifyH("CENTER") end
-                nb.label:SetPoint("CENTER", 0, 0)
-                nb:SetScript("OnClick", function(self)
-                    local qid = self:GetParent().questID
-                    if qid and A.ToggleSoloMinimap then A:ToggleSoloMinimap(qid) end
-                end)
-                r.numBtn = nb
+    local function acquireSideRow(idx)
+        local r = sideRows[idx]
+        if r then return r end
+        r = CreateFrame("Button", nil, sideContent)
+        r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+        r.bg = r:CreateTexture(nil, "BACKGROUND")
+        r.bg:SetAllPoints()
+        r.bg:SetTexture(0.36, 0.28, 0.11, 0.48)
+        r.bar = r:CreateTexture(nil, "OVERLAY")
+        r.bar:SetWidth(2)
+        r.bar:SetPoint("TOPLEFT", 0, -1)
+        r.bar:SetPoint("BOTTOMLEFT", 0, 1)
+        r.bar:SetTexture(0.96, 0.80, 0.34, 0.95)
 
-                r.title = U.Text(r, "GameFontNormalSmall")
-                r.sub = U.Text(r, "GameFontHighlightSmall")
-                r:SetScript("OnClick", function(self)
-                    A:SelectQuest(self.questID)
-                end)
-                sideRows[used] = r
+        local nb = CreateFrame("Button", nil, r, "SirusQuestModernButtonTemplate")
+        nb:SetSize(22, 16)
+        nb:SetPoint("TOPLEFT", 4, -4)
+        nb.label = nb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if nb.label.SetJustifyH then nb.label:SetJustifyH("CENTER") end
+        nb.label:SetPoint("CENTER", 0, 0)
+        nb:SetScript("OnClick", function(self)
+            local parent = self:GetParent()
+            if parent.availQuest then
+                local aq = parent.availQuest
+                A:SetCustomWaypoint(aq.map, aq.floor or 0, aq.x, aq.y, aq.label, true)
+                return
             end
-            r.questID = q.id
-            local isSolo = A.db and A.db.soloQuest == q.id
-            r.numBtn.label:SetText(q.complete and "?" or tostring(q.poiNum or q.num or ""))
+            local qid = parent.questID
+            if qid and A.ToggleSoloMinimap then A:ToggleSoloMinimap(qid) end
+        end)
+        r.numBtn = nb
+
+        r.title = U.Text(r, "GameFontNormalSmall")
+        r.sub = U.Text(r, "GameFontHighlightSmall")
+        r:SetScript("OnClick", function(self)
+            if self.availQuest then
+                local aq = self.availQuest
+                A:SetCustomWaypoint(aq.map, aq.floor or 0, aq.x, aq.y, aq.label, true)
+                return
+            end
+            A.db.navigation = true
+            A.customWaypoint = nil
+            A:SelectQuest(self.questID)
+        end)
+        sideRows[idx] = r
+        return r
+    end
+
+    if sideMode == "available" then
+        for _, aq in ipairs(availList) do
+            used = used + 1
+            local r = acquireSideRow(used)
+            r.questID = aq.id
+            r.availQuest = aq
+            local isTarget = A.customWaypoint and math.abs(A.customWaypoint.x - aq.x) < 0.002 and math.abs(A.customWaypoint.y - aq.y) < 0.002
+            r.numBtn.label:SetText("!")
             if r.numBtn.SetBackdropColor then
-                if isSolo then
-                    r.numBtn:SetBackdropColor(0.14, 0.46, 0.28, 0.98)
-                    r.numBtn:SetBackdropBorderColor(0.38, 0.98, 0.58, 1)
-                    r.numBtn.label:SetTextColor(1, 0.98, 0.80)
+                if aq.daily then
+                    r.numBtn:SetBackdropColor(0.08, 0.24, 0.36, 0.96)
+                    r.numBtn:SetBackdropBorderColor(0.32, 0.86, 1.00, 0.95)
+                    r.numBtn.label:SetTextColor(0.45, 0.92, 1.00)
                 else
-                    r.numBtn:SetBackdropColor(0.10, 0.11, 0.15, 0.92)
-                    r.numBtn:SetBackdropBorderColor(0.50, 0.40, 0.22, 0.82)
-                    r.numBtn.label:SetTextColor(0.94, 0.82, 0.48)
+                    r.numBtn:SetBackdropColor(0.28, 0.22, 0.08, 0.96)
+                    r.numBtn:SetBackdropBorderColor(0.96, 0.80, 0.30, 0.95)
+                    r.numBtn.label:SetTextColor(1.00, 0.88, 0.32)
                 end
             end
 
             r.title:ClearAllPoints()
             r.title:SetPoint("TOPLEFT", 30, -4)
             r.title:SetWidth(w - 34)
-            r.title:SetText(q.title)
-            if q.complete then
-                r.title:SetTextColor(0.42, 0.90, 0.54)
-            elseif q.id == A.selected then
-                r.title:SetTextColor(1, 0.93, 0.65)
+            local lvlPrefix = aq.level and ("[" .. aq.level .. (aq.daily and "*" or "") .. "] ") or ""
+            r.title:SetText(lvlPrefix .. aq.title)
+            local dc = GetQuestDifficultyColor and aq.level and GetQuestDifficultyColor(aq.level)
+            if dc then
+                r.title:SetTextColor(dc.r, dc.g, dc.b)
             else
-                r.title:SetTextColor(0.92, 0.89, 0.80)
+                r.title:SetTextColor(1.00, 0.88, 0.42)
             end
 
-            local subText = q.complete and "[Готово] К сдаче" or (q.objectives[1] and q.objectives[1].text or q.zone or "")
             r.sub:ClearAllPoints()
             r.sub:SetPoint("TOPLEFT", 6, -21)
             r.sub:SetWidth(w - 10)
-            r.sub:SetText(subText)
-            r.sub:SetTextColor(0.68, 0.72, 0.79)
+            r.sub:SetText(string.format("%s (%.1f, %.1f)", aq.giver or "NPC", aq.x * 100, aq.y * 100))
+            r.sub:SetTextColor(0.68, 0.76, 0.86)
 
             local h = math.max(36, (r.title.GetStringHeight and r.title:GetStringHeight() or 12) + (r.sub.GetStringHeight and r.sub:GetStringHeight() or 11) + 12)
             r:ClearAllPoints()
             r:SetPoint("TOPLEFT", 0, -y)
             r:SetSize(w, h)
-            if q.id == A.selected then r.bg:Show() r.bar:Show() else r.bg:Hide() r.bar:Hide() end
+            if isTarget then r.bg:Show() r.bar:Show() else r.bg:Hide() r.bar:Hide() end
             r:Show()
             y = y + h + 2
+        end
+        if used == 0 then
+            used = 1
+            local r = acquireSideRow(1)
+            r.questID, r.availQuest = nil, nil
+            r.numBtn.label:SetText("-")
+            r.title:ClearAllPoints()
+            r.title:SetPoint("TOPLEFT", 30, -4)
+            r.title:SetWidth(w - 34)
+            r.title:SetText("Нет доступных квестов")
+            r.title:SetTextColor(0.70, 0.74, 0.80)
+            r.sub:ClearAllPoints()
+            r.sub:SetPoint("TOPLEFT", 6, -21)
+            r.sub:SetWidth(w - 10)
+            r.sub:SetText("Включите 'Все уровни' выше")
+            r.sub:SetTextColor(0.56, 0.60, 0.68)
+            r:ClearAllPoints()
+            r:SetPoint("TOPLEFT", 0, 0)
+            r:SetSize(w, 38)
+            r.bg:Hide()
+            r.bar:Hide()
+            r:Show()
+            y = 40
+        end
+    else
+        for _, q in ipairs(A.quests) do
+            if not (A.db.hideComplete and q.complete) then
+                used = used + 1
+                local r = acquireSideRow(used)
+                r.questID = q.id
+                r.availQuest = nil
+                local isSolo = A.db and A.db.soloQuest == q.id
+                r.numBtn.label:SetText(q.complete and "?" or tostring(q.poiNum or q.num or ""))
+                if r.numBtn.SetBackdropColor then
+                    if isSolo then
+                        r.numBtn:SetBackdropColor(0.14, 0.46, 0.28, 0.98)
+                        r.numBtn:SetBackdropBorderColor(0.38, 0.98, 0.58, 1)
+                        r.numBtn.label:SetTextColor(1, 0.98, 0.80)
+                    else
+                        r.numBtn:SetBackdropColor(0.10, 0.11, 0.15, 0.92)
+                        r.numBtn:SetBackdropBorderColor(0.50, 0.40, 0.22, 0.82)
+                        r.numBtn.label:SetTextColor(0.94, 0.82, 0.48)
+                    end
+                end
+
+                r.title:ClearAllPoints()
+                r.title:SetPoint("TOPLEFT", 30, -4)
+                r.title:SetWidth(w - 34)
+                r.title:SetText(q.title)
+                if q.complete then
+                    r.title:SetTextColor(0.42, 0.90, 0.54)
+                elseif q.id == A.selected then
+                    r.title:SetTextColor(1, 0.93, 0.65)
+                else
+                    r.title:SetTextColor(0.92, 0.89, 0.80)
+                end
+
+                local subText = q.complete and "[Готово] К сдаче" or (q.objectives[1] and q.objectives[1].text or q.zone or "")
+                r.sub:ClearAllPoints()
+                r.sub:SetPoint("TOPLEFT", 6, -21)
+                r.sub:SetWidth(w - 10)
+                r.sub:SetText(subText)
+                r.sub:SetTextColor(0.68, 0.72, 0.79)
+
+                local h = math.max(36, (r.title.GetStringHeight and r.title:GetStringHeight() or 12) + (r.sub.GetStringHeight and r.sub:GetStringHeight() or 11) + 12)
+                r:ClearAllPoints()
+                r:SetPoint("TOPLEFT", 0, -y)
+                r:SetSize(w, h)
+                if q.id == A.selected then r.bg:Show() r.bar:Show() else r.bg:Hide() r.bar:Hide() end
+                r:Show()
+                y = y + h + 2
+            end
         end
     end
     for i = used + 1, #sideRows do sideRows[i]:Hide() end
@@ -639,7 +931,15 @@ end
 local function updatePlayer()
     if not player or not GetPlayerMapPosition then return end
     local x, y = GetPlayerMapPosition("player")
-    if A:ValidMapPosition(x, y) then at(player, x, y) player:Show() else player:Hide() end
+    if A:ValidMapPosition(x, y) then
+        if playerArrow and GetPlayerFacing then
+            playerArrow:SetAngle(-(GetPlayerFacing() or 0))
+        end
+        at(player, x, y)
+        player:Show()
+    else
+        player:Hide()
+    end
 end
 
 local function createView()
@@ -663,7 +963,7 @@ local function createView()
 
     note = U.Text(view, "GameFontHighlightSmall")
     note:SetPoint("BOTTOMLEFT", 14, 9)
-    note:SetWidth(420)
+    note:SetWidth(290)
     note:SetHeight(16)
     note:SetTextColor(0.76, 0.80, 0.86)
 
@@ -692,14 +992,15 @@ local function createView()
         end
     end)
 
-    -- Bottom filter bar
+    -- Bottom filter bar (including Questie-style Available Quests filter)
     local filterDefs = {
-        { "area", "Области", 64 },
-        { "mob", "Мобы", 52 },
-        { "npc", "NPC", 46 },
-        { "object", "Объекты", 64 },
+        { "area", "Области", 58 },
+        { "mob", "Мобы", 48 },
+        { "npc", "NPC", 42 },
+        { "object", "Объекты", 60 },
+        { "available", "! Квесты", 66 },
     }
-    local fx = -232
+    local fx = -116
     for i = #filterDefs, 1, -1 do
         local def = filterDefs[i]
         local kind = def[1]
@@ -713,16 +1014,16 @@ local function createView()
     end
 
     -- Alpha quick controls
-    local alphaMinus = U.Button(view, "Прозр -", 56, function()
+    local alphaMinus = U.Button(view, "Прозр -", 50, function()
         A.db.mapAlpha = A.Clamp((A.db.mapAlpha or 0.96) - 0.10, 0.96, 0.40, 1)
         view:SetAlpha(A.db.mapAlpha)
     end, 19)
-    alphaMinus:SetPoint("BOTTOMRIGHT", -118, 7)
-    local alphaPlus = U.Button(view, "Прозр +", 56, function()
+    alphaMinus:SetPoint("BOTTOMRIGHT", -62, 7)
+    local alphaPlus = U.Button(view, "Прозр +", 50, function()
         A.db.mapAlpha = A.Clamp((A.db.mapAlpha or 0.96) + 0.10, 0.96, 0.40, 1)
         view:SetAlpha(A.db.mapAlpha)
     end, 19)
-    alphaPlus:SetPoint("BOTTOMRIGHT", -58, 7)
+    alphaPlus:SetPoint("BOTTOMRIGHT", -8, 7)
 
     scroll = CreateFrame("ScrollFrame", nil, view)
     scroll:SetSize(600, 400)
@@ -762,26 +1063,41 @@ local function createView()
     end)
     scroll:SetScript("OnMouseUp", function() drag = nil end)
 
-    -- Retail Quest Sidebar on the right side of the map
+    -- Retail & Questie Quest Sidebar on the right side of the map (Active | Available tabs)
     local sidePanel = CreateFrame("Frame", nil, view, "SirusQuestModernPanelTemplate")
     sidePanel:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 8, 0)
     sidePanel:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -10, 32)
     if sidePanel.SetBackdropColor then sidePanel:SetBackdropColor(0.03, 0.035, 0.05, 0.85) end
     if sidePanel.SetBackdropBorderColor then sidePanel:SetBackdropBorderColor(0.38, 0.30, 0.16, 0.70) end
 
-    local sideHeader = U.Text(sidePanel, "GameFontNormalSmall", "Активные задания")
-    sideHeader:SetPoint("TOPLEFT", 8, -7)
-    sideHeader:SetTextColor(0.95, 0.82, 0.46)
+    tabActiveBtn = U.Button(sidePanel, "Активные", 98, function()
+        sideMode = "active"
+        refreshSidebar()
+    end, 19)
+    tabActiveBtn:SetPoint("TOPLEFT", 5, -5)
 
-    sideSoloBtn = U.Button(sidePanel, "Все", 36, function()
+    tabAvailBtn = U.Button(sidePanel, "Доступные", 98, function()
+        sideMode = "available"
+        refreshSidebar()
+    end, 19)
+    tabAvailBtn:SetPoint("TOPRIGHT", -5, -5)
+
+    sideSoloBtn = U.Button(sidePanel, "Миникарта: Показать все", 198, function()
         if A.ClearSoloMinimap then A:ClearSoloMinimap() end
-    end, 16)
-    sideSoloBtn:SetPoint("TOPRIGHT", -6, -5)
+    end, 17)
+    sideSoloBtn:SetPoint("TOPLEFT", 6, -27)
     sideSoloBtn:SetActive(true)
     sideSoloBtn:Hide()
 
+    lvlFilterBtn = U.Button(sidePanel, "Все уровни: ВЫКЛ", 198, function()
+        A.db.showAllAvailableLevels = not A.db.showAllAvailableLevels
+        A:RefreshMap()
+    end, 17)
+    lvlFilterBtn:SetPoint("TOPLEFT", 6, -27)
+    lvlFilterBtn:Hide()
+
     sideScroll = CreateFrame("ScrollFrame", nil, sidePanel)
-    sideScroll:SetPoint("TOPLEFT", 4, -24)
+    sideScroll:SetPoint("TOPLEFT", 4, -28)
     sideScroll:SetPoint("BOTTOMRIGHT", -4, 4)
     sideContent = CreateFrame("Frame", nil, sideScroll)
     sideContent:SetSize(1, 1)
@@ -803,12 +1119,14 @@ local function createView()
     end
 
     local marker = CreateFrame("Frame", nil, canvas)
-    marker:SetSize(12, 12)
-    marker:SetFrameLevel(canvas:GetFrameLevel() + 8)
+    marker:SetSize(18, 18)
+    marker:SetFrameLevel(canvas:GetFrameLevel() + 9)
     player = marker
-    local dot = player:CreateTexture(nil, "OVERLAY")
-    dot:SetAllPoints()
-    dot:SetTexture("Interface\\Minimap\\MinimapArrow")
+    if U.CreateVectorArrow then
+        playerArrow = U.CreateVectorArrow(marker, 18, 0.55)
+        playerArrow:SetPoint("CENTER")
+        playerArrow:SetColor(0.35, 0.96, 0.62, 1)
+    end
 
     local elapsed = 0
     view:SetScript("OnUpdate", function(_, dt)
@@ -920,7 +1238,14 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
         p.core:SetPoint("TOPLEFT", 2, -2)
         p.core:SetPoint("BOTTOMRIGHT", -2, 2)
         p.core:SetTexture("Interface\\Buttons\\WHITE8X8")
+        p.availTex = p:CreateTexture(nil, "OVERLAY")
+        p.availTex:SetAllPoints()
+        p.availTex:Hide()
         p:SetScript("OnClick", function(self)
+            if self.point and self.point.kind == "available" then
+                A:SetCustomWaypoint(self.point.map, self.point.floor or 0, self.point.x, self.point.y, self.point.label, true)
+                return
+            end
             if self.questID then A:SelectQuest(self.questID) end
             if self.questID and self.point and A.SetNavigationPoint then
                 A:SetNavigationPoint(self.questID, self.point)
@@ -930,6 +1255,14 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
             if not GameTooltip or not self.point then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:ClearLines()
+            if self.point.kind == "available" then
+                local lvl = self.point.level and ("[" .. self.point.level .. (self.point.daily and "*" or "") .. "] ") or ""
+                GameTooltip:SetText(lvl .. (self.point.title or "Доступное задание"), 1, 0.88, 0.32)
+                GameTooltip:AddLine("Выдаёт: " .. (self.point.giver or "Квестодатель"), 0.90, 0.94, 0.98, true)
+                GameTooltip:AddLine(string.format("%.1f, %.1f | ЛКМ: стрелка-навигатор", self.point.x * 100, self.point.y * 100), 0.42, 0.94, 0.58)
+                GameTooltip:Show()
+                return
+            end
             local q = self.questID and A.byID[self.questID]
             GameTooltip:AddLine(q and q.title or "Точка задания", 0.98, 0.88, 0.48)
             GameTooltip:AddLine(self.point.label or labels[self.point.kind] or "", 0.90, 0.94, 0.98, true)
@@ -954,10 +1287,9 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
                     local pin = acquirePin(shown)
                     pin.questID = q.id
                     pin.point = pt
-                    local sz = (q.id == A.selected) and 15 or 12
-                    pin:SetSize(sz, sz)
-                    pin.ring:SetVertexColor(1.00, 0.86, 0.25, 0.98)
-                    pin.core:SetVertexColor(0.20, 0.94, 1.00, 1.00)
+                    pin.availTex:Hide()
+                    local sz = (q.id == A.selected) and 20 or 16
+                    styleObjectAddonIcon(pin, sz, 1)
                     pin:ClearAllPoints()
                     pin:SetPoint("CENTER", detail, "TOPLEFT", pt.x * w * coordScale, -pt.y * h * coordScale)
                     pin:Show()
@@ -965,14 +1297,40 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
             end
         end
     end
+    if not solo and A.db.filters and A.db.filters.available ~= false and not compat.skipGenericMapPins and A.GetAvailableQuests then
+        for _, aq in ipairs(A:GetAvailableQuests(map, floor)) do
+            shown = shown + 1
+            local pin = acquirePin(shown)
+            pin.questID = aq.id
+            pin.point = aq
+            clearCustomPinArt(pin)
+            pin.ring:Hide()
+            pin.core:Hide()
+            pin.availTex:SetTexture(AVAIL_ICON_PATH)
+            if aq.daily then
+                pin.availTex:SetVertexColor(0.35, 0.88, 1.00, 1)
+            else
+                pin.availTex:SetVertexColor(1, 1, 1, 1)
+            end
+            pin.availTex:Show()
+            pin:SetSize(16, 16)
+            pin:ClearAllPoints()
+            pin:SetPoint("CENTER", detail, "TOPLEFT", aq.x * w * coordScale, -aq.y * h * coordScale)
+            pin:Show()
+        end
+    end
     if A.customWaypoint and A.customWaypoint.map == map and (A.customWaypoint.floor or 0) == floor then
         shown = shown + 1
         local pin = acquirePin(shown)
         pin.questID = A.selected
         pin.point = A.customWaypoint
+        clearCustomPinArt(pin)
+        pin.availTex:Hide()
         pin:SetSize(16, 16)
         pin.ring:SetVertexColor(1.00, 0.95, 0.55, 1.00)
         pin.core:SetVertexColor(0.68, 0.42, 1.00, 1.00)
+        pin.ring:Show()
+        pin.core:Show()
         pin:ClearAllPoints()
         pin:SetPoint("CENTER", detail, "TOPLEFT", A.customWaypoint.x * w * coordScale, -A.customWaypoint.y * h * coordScale)
         pin:Show()
@@ -1175,20 +1533,17 @@ local function updateMinimapPinPositions()
                 pin.distYards = math.floor(distYards + 0.5)
 
                 if pt.kind == "npc" then
+                    clearCustomPinArt(pin)
                     pin:SetSize(16, 16)
                     pin.ring:Hide()
                     pin.core:Hide()
                     pin.icon:SetTexture("Interface\\GossipFrame\\ActiveQuestIcon")
                     pin.icon:Show()
                 elseif pt.kind == "object" then
-                    local sz = entry.primary and 14 or 11
-                    pin:SetSize(sz, sz)
-                    pin.icon:Hide()
-                    pin.ring:SetVertexColor(1.00, 0.86, 0.25, clamped and 0.78 or 0.98)
-                    pin.core:SetVertexColor(0.20, 0.94, 1.00, clamped and 0.78 or 1.00)
-                    pin.ring:Show()
-                    pin.core:Show()
+                    local sz = entry.primary and 16 or 13
+                    styleObjectAddonIcon(pin, sz, clamped and 0.80 or 1.0)
                 else
+                    clearCustomPinArt(pin)
                     local c = colors[pt.kind] or colors.area
                     pin:SetSize(entry.primary and 11 or 9, entry.primary and 11 or 9)
                     pin.icon:Hide()

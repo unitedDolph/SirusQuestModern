@@ -14,12 +14,22 @@ local function enabled()
     return A.db and A.db.highlight and next(A.quests) ~= nil
 end
 
+local function isUnitDead(unit)
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost(unit) then return true end
+    if UnitIsDead and UnitIsDead(unit) then return true end
+    if UnitHealth then
+        local hp = tonumber(UnitHealth(unit))
+        if hp ~= nil and hp <= 0 then return true end
+    end
+    return false
+end
+
 local function remaining(unit)
     local guid = UnitGUID(unit)
     if not guid or #guid ~= 18 or not guid:match("^0[xX]%x+$") then return end
     local kind = tonumber(guid:sub(5, 5), 16) % 8
     if kind ~= 3 and kind ~= 5 then return end
-    if UnitIsDeadOrGhost(unit) then return end
+    if isUnitDead(unit) then return end
     return A:MatchNPC(tonumber(guid:sub(6, 12), 16), UnitName(unit), unit)
 end
 
@@ -101,11 +111,11 @@ local function show(key, host, texture, amount, base)
                 if marker.underGlow.SetBlendMode then
                     marker.underGlow:SetBlendMode("ADD")
                 end
-                marker.underGlow:SetHeight(9)
-                marker.underGlow:SetPoint("TOPLEFT", host, "BOTTOMLEFT", -6, 3)
-                marker.underGlow:SetPoint("TOPRIGHT", host, "BOTTOMRIGHT", 6, 3)
+                marker.underGlow:SetHeight(4)
+                marker.underGlow:SetPoint("TOPLEFT", host, "BOTTOMLEFT", -2, 1)
+                marker.underGlow:SetPoint("TOPRIGHT", host, "BOTTOMRIGHT", 2, 1)
             end
-            marker.underGlow:SetVertexColor(A.db.color[1], A.db.color[2], A.db.color[3], 0.58)
+            marker.underGlow:SetVertexColor(A.db.color[1], A.db.color[2], A.db.color[3], 0.22)
             marker.underGlow:Show()
         elseif marker.underGlow then
             marker.underGlow:Hide()
@@ -268,8 +278,22 @@ end
 driver:RegisterEvent("CVAR_UPDATE")
 driver:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 driver:RegisterEvent("PLAYER_TARGET_CHANGED")
-driver:SetScript("OnEvent", function(_, event, unit)
-    if event == "NAME_PLATE_UNIT_REMOVED" then
+driver:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+driver:SetScript("OnEvent", function(_, event, arg1, subEvent, _, _, _, dstGUID)
+    local unit = arg1
+    if event == "COMBAT_LOG_EVENT_UNFILTERED" then
+        if (subEvent == "UNIT_DIED" or subEvent == "PARTY_KILL" or subEvent == "INSTAKILL") and dstGUID then
+            if modern() then
+                for key in pairs(active) do
+                    if UnitGUID(key) == dstGUID then clear(key) end
+                end
+            else
+                if active.target and UnitGUID("target") == dstGUID then clear("target") end
+                if active.mouseover and UnitGUID("mouseover") == dstGUID then clear("mouseover") end
+            end
+        end
+        return
+    elseif event == "NAME_PLATE_UNIT_REMOVED" then
         pending[unit] = nil
         clear(unit)
     elseif event == "CVAR_UPDATE" then
@@ -282,8 +306,13 @@ driver:SetScript("OnEvent", function(_, event, unit)
                     pending[unit] = true
                     driver:SetScript("OnUpdate", tick)
                 end
-            elseif event == "UNIT_HEALTH" and active[unit] and UnitIsDeadOrGhost(unit) then
-                clear(unit)
+            elseif event == "UNIT_HEALTH" and unit then
+                if active[unit] and isUnitDead(unit) then
+                    clear(unit)
+                elseif not active[unit] and not isUnitDead(unit) then
+                    pending[unit] = true
+                    driver:SetScript("OnUpdate", tick)
+                end
             end
         elseif event == "UPDATE_MOUSEOVER_UNIT" or event == "PLAYER_TARGET_CHANGED" then
             scanLegacy()

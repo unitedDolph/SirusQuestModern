@@ -1,11 +1,12 @@
 local A = {
-    version = "1.2.0",
+    version = "1.3.0",
     quests = {},
     byID = {},
     byTitle = {},
     wantedByNPC = {},
     npcQuests = {},
     tooltipChecked = {},
+    completedQuests = {},
     scans = 0,
     questStateRev = 0,
 }
@@ -35,6 +36,7 @@ local flags = {
     autoNextSolo = true,
     partyProgress = true,
     chatWaypoints = true,
+    showAllAvailableLevels = false,
     autoQuest = false,
 }
 
@@ -56,19 +58,22 @@ end
 function A:ApplyWorldGlowSettings()
     if not self.db or not GetCVar or not SetCVar then return end
     if self.db.worldGlow then
-        if GetCVar("ObjectSelectionCircle") == "0" then
-            pcall(SetCVar, "ObjectSelectionCircle", "2")
+        -- Use subtle classic ground ring ("1") instead of bright thick ring ("2"),
+        -- disable OutlineQuestBoss ("0") so dead quest corpses never keep glowing in 3D world,
+        -- and use high-precision thin 1px outline ("2") instead of coarse wide outline ("1").
+        if GetCVar("ObjectSelectionCircle") ~= "1" then
+            pcall(SetCVar, "ObjectSelectionCircle", "1")
         end
         if GetCVar("ObjectSelectionCircleQuestBoss") ~= "1" then
             pcall(SetCVar, "ObjectSelectionCircleQuestBoss", "1")
         end
-        if GetCVar("OutlineQuality") == "0" then
-            pcall(SetCVar, "OutlineQuality", "1")
+        if GetCVar("OutlineQuestBoss") ~= "0" then
+            pcall(SetCVar, "OutlineQuestBoss", "0")
         end
-        if GetCVar("OutlineQuestBoss") ~= "1" then
-            pcall(SetCVar, "OutlineQuestBoss", "1")
+        if GetCVar("OutlineQuality") ~= "2" then
+            pcall(SetCVar, "OutlineQuality", "2")
         end
-        if GetCVar("OutlineMouseover") == "0" then
+        if GetCVar("OutlineMouseover") ~= "1" then
             pcall(SetCVar, "OutlineMouseover", "1")
         end
     else
@@ -78,8 +83,29 @@ function A:ApplyWorldGlowSettings()
         if GetCVar("OutlineQuestBoss") == "1" then
             pcall(SetCVar, "OutlineQuestBoss", "0")
         end
+        if GetCVar("OutlineMouseover") == "1" then
+            pcall(SetCVar, "OutlineMouseover", "0")
+        end
     end
 end
+
+-- Suppress mouseover 3D outline on dead corpses while keeping subtle thin outline on world objects/living targets
+local mouseoverOutlineGuard = CreateFrame("Frame")
+mouseoverOutlineGuard:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+mouseoverOutlineGuard:SetScript("OnEvent", function()
+    if not (A.db and A.db.worldGlow and GetCVar and SetCVar) then return end
+    if UnitExists and UnitExists("mouseover") then
+        local dead = (UnitIsDeadOrGhost and UnitIsDeadOrGhost("mouseover"))
+            or (UnitIsDead and UnitIsDead("mouseover"))
+            or (UnitHealth and (tonumber(UnitHealth("mouseover")) or 1) <= 0)
+        local want = dead and "0" or "1"
+        if GetCVar("OutlineMouseover") ~= want then
+            pcall(SetCVar, "OutlineMouseover", want)
+        end
+    elseif GetCVar("OutlineMouseover") ~= "1" then
+        pcall(SetCVar, "OutlineMouseover", "1")
+    end
+end)
 
 function A:LoadSettings()
     local db = type(SirusQuestModernDB) == "table" and SirusQuestModernDB or {}
@@ -105,17 +131,36 @@ function A:LoadSettings()
         db.color[i] = clamp(db.color[i], value, 0, 1)
     end
     if type(db.filters) ~= "table" then db.filters = {} end
-    for _, kind in ipairs({ "mob", "npc", "object", "area" }) do
+    for _, kind in ipairs({ "mob", "npc", "object", "area", "available" }) do
         if type(db.filters[kind]) ~= "boolean" then db.filters[kind] = true end
     end
     if type(db.collapsed) ~= "table" then db.collapsed = {} end
     if type(db.learnedNPCs) ~= "table" then db.learnedNPCs = {} end
     if type(db.learnedSpawns) ~= "table" then db.learnedSpawns = {} end
     if type(db.learnedObjects) ~= "table" then db.learnedObjects = {} end
+    if type(db.learnedAvailable) ~= "table" then db.learnedAvailable = {} end
     if type(db.savedWatches) ~= "table" then db.savedWatches = {} end
     if type(db.manualUnwatch) ~= "table" then db.manualUnwatch = {} end
     if type(db.soloQuest) ~= "number" or db.soloQuest <= 0 then db.soloQuest = nil end
     self.db, SirusQuestModernDB = db, db
+end
+
+function A:IsQuestCompletedOrActive(questID)
+    if not questID or questID <= 0 then return true end
+    if self.byID and self.byID[questID] then return true end
+    if self.completedQuests and self.completedQuests[questID] then return true end
+    if type(_G.IsQuestCompleted) == "function" then
+        local ok, done = pcall(_G.IsQuestCompleted, questID)
+        if ok and done then return true end
+    end
+    return false
+end
+
+function A:RefreshCompletedQuestsCache()
+    if type(GetQuestsCompleted) == "function" then
+        self.completedQuests = self.completedQuests or {}
+        pcall(GetQuestsCompleted, self.completedQuests)
+    end
 end
 
 local function isAddonActive(name)
@@ -325,6 +370,11 @@ function A:ToggleSoloMinimap(questID)
     if not self.db or not questID then return end
     if not self.byID[questID] and self.ScanQuests then self:ScanQuests() end
     if not self.byID[questID] then return end
+    -- Clicking a quest number always activates the Navigation Arrow onto this quest
+    self.db.navigation = true
+    self.forceShowArrow = true
+    self.customWaypoint = nil
+    self.selected = questID
     if self.db.soloQuest == questID then
         self:ClearSoloMinimap(false)
         return
@@ -347,7 +397,6 @@ function A:ToggleSoloMinimap(questID)
         self.db.savedWatches = saved
     end
     self.db.soloQuest = questID
-    self.selected = questID
     self:ApplyMinimapWatchState()
     self:RefreshViews()
 end
@@ -498,6 +547,46 @@ local poiDisplayHooked = false
 local trackerHeaderHooked = false
 local questLogHooked = false
 local worldMapSelectHooked = false
+local worldMapRowClickHooked = false
+
+local function recordNpcAvailableQuest(questID, title, level, isDaily)
+    if not A.db or not title or title == "" then return end
+    if A.EnsureLivePlayerZone then A:EnsureLivePlayerZone() end
+    if not (GetCurrentMapAreaID and GetPlayerMapPosition) then return end
+    local map = GetCurrentMapAreaID()
+    local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
+    if not map or map <= 0 or floor ~= 0 then return end
+    local x, y = GetPlayerMapPosition("player")
+    if type(x) ~= "number" or type(y) ~= "number" or (x == 0 and y == 0) then return end
+    local giver = (UnitName and (UnitName("npc") or UnitName("target"))) or "Квестодатель"
+    local qid = tonumber(questID) or 0
+    A.db.learnedAvailable = A.db.learnedAvailable or {}
+    local zoneList = A.db.learnedAvailable[map]
+    if not zoneList then
+        zoneList = {}
+        A.db.learnedAvailable[map] = zoneList
+    end
+    for _, existing in ipairs(zoneList) do
+        if (qid > 0 and existing.id == qid) or existing.title == title then
+            if qid > 0 then existing.id = qid end
+            existing.x = math.floor(x * 1000 + 0.5) / 10
+            existing.y = math.floor(y * 1000 + 0.5) / 10
+            existing.giver = giver
+            existing.level = tonumber(level) or existing.level or 1
+            existing.daily = isDaily and true or existing.daily
+            return
+        end
+    end
+    zoneList[#zoneList + 1] = {
+        id = qid,
+        title = title,
+        level = tonumber(level) or (UnitLevel and UnitLevel("player")) or 1,
+        x = math.floor(x * 1000 + 0.5) / 10,
+        y = math.floor(y * 1000 + 0.5) / 10,
+        giver = giver,
+        daily = isDaily and true or false,
+    }
+end
 
 local function resolveQuestIDFromLogIndex(questIndex)
     if type(questIndex) ~= "number" or questIndex <= 0 or not GetQuestLogTitle then return nil end
@@ -516,7 +605,13 @@ local function bindTrackerPOIButton(btn)
     btn._sqmPOIBound = true
     local prevClick = btn.GetScript and btn:GetScript("OnClick")
     btn:SetScript("OnClick", function(self, mouseBtn)
-        local qid = self.questId or (self.GetParent and self:GetParent() and self:GetParent().questId)
+        local qid = tonumber(self.questId)
+        if (not qid or qid <= 0) and self.quest and self.quest.questId then
+            qid = tonumber(self.quest.questId)
+        end
+        if (not qid or qid <= 0) and self.GetParent and self:GetParent() then
+            qid = tonumber(self:GetParent().questId)
+        end
         if A.db and A.db.hookNativeTrackerNumbers and qid and qid > 0
             and not (IsShiftKeyDown and IsShiftKeyDown()) and mouseBtn ~= "RightButton" then
             if PlaySound then pcall(PlaySound, "igMainMenuOptionCheckBoxOn") end
@@ -634,12 +729,27 @@ function A:InstallUniversalBridges()
         end)
     end
 
-    -- Bridge stock/NarciUI/Mapster WorldMapFrame quest list & POI selection -> A:SelectQuest
+    -- Bridge stock/NarciUI/Mapster WorldMapFrame quest list & POI selection -> A:SelectQuest & number click -> Solo+Arrow
     if not worldMapSelectHooked and type(hooksecurefunc) == "function" and type(_G.WorldMapFrame_SelectQuestFrame) == "function" then
         worldMapSelectHooked = true
         hooksecurefunc("WorldMapFrame_SelectQuestFrame", function(questFrame)
             local qid = questFrame and tonumber(questFrame.questId)
             if qid and qid > 0 then A:SelectQuest(qid) end
+        end)
+    end
+    if not worldMapRowClickHooked and type(hooksecurefunc) == "function" and type(_G.WorldMapQuestFrame_OnMouseUp) == "function" then
+        worldMapRowClickHooked = true
+        hooksecurefunc("WorldMapQuestFrame_OnMouseUp", function(questFrame)
+            local qid = questFrame and tonumber(questFrame.questId)
+            if not qid or qid <= 0 then return end
+            if questFrame.ownPOI and questFrame.ownPOI.IsMouseOver and questFrame.ownPOI:IsMouseOver()
+                and not (IsShiftKeyDown and IsShiftKeyDown()) then
+                A:ToggleSoloMinimap(qid)
+            else
+                A.db.navigation = true
+                A.customWaypoint = nil
+                A:SelectQuest(qid)
+            end
         end)
     end
 
@@ -649,12 +759,15 @@ end
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:RegisterEvent("QUEST_QUERY_COMPLETE")
 events:RegisterEvent("QUEST_ACCEPTED")
 events:RegisterEvent("QUEST_LOG_UPDATE")
 events:RegisterEvent("QUEST_WATCH_UPDATE")
 events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
 events:RegisterEvent("PLAYER_LEVEL_UP")
 events:RegisterEvent("PARTY_MEMBERS_CHANGED")
+events:RegisterEvent("GOSSIP_SHOW")
+events:RegisterEvent("QUEST_GREETING")
 events:RegisterEvent("QUEST_DETAIL")
 events:RegisterEvent("QUEST_PROGRESS")
 events:RegisterEvent("QUEST_COMPLETE")
@@ -669,16 +782,52 @@ events:SetScript("OnEvent", function(_, event, arg)
         A:InstallUniversalBridges()
     elseif event == "PLAYER_LOGIN" then
         A:InstallUniversalBridges()
+        if type(QueryQuestsCompleted) == "function" then pcall(QueryQuestsCompleted) end
         startWarmupScans()
     elseif event == "PLAYER_ENTERING_WORLD" then
         A:InstallUniversalBridges()
         A:ApplyWorldGlowSettings()
+        A:RefreshCompletedQuestsCache()
         startWarmupScans()
+    elseif event == "QUEST_QUERY_COMPLETE" then
+        A:RefreshCompletedQuestsCache()
+        if A.RefreshMap then A:RefreshMap() end
+        return
+    elseif event == "QUEST_ACCEPTED" then
+        -- Clear quest-giver waypoint if player just picked up a quest
+        if A.customWaypoint and A.customWaypoint.isAvailableQuest and A.ClearCustomWaypoint then
+            A:ClearCustomWaypoint()
+        end
+    elseif event == "GOSSIP_SHOW" then
+        if type(GetGossipAvailableQuests) == "function" then
+            local data = { GetGossipAvailableQuests() }
+            -- 3.3.5a signature: title1, level1, isTrivial1, isDaily1, isRepeatable1, ... (5 fields per quest)
+            local stride = 5
+            for i = 1, #data, stride do
+                if type(data[i]) == "string" then
+                    recordNpcAvailableQuest(nil, data[i], data[i + 1], data[i + 3])
+                end
+            end
+        end
+        return
+    elseif event == "QUEST_GREETING" then
+        if type(GetNumAvailableQuests) == "function" and type(GetAvailableTitle) == "function" then
+            for i = 1, (GetNumAvailableQuests() or 0) do
+                local t = GetAvailableTitle(i)
+                local lvl = GetAvailableLevel and GetAvailableLevel(i) or nil
+                recordNpcAvailableQuest(nil, t, lvl, false)
+            end
+        end
+        return
     elseif event == "UNIT_QUEST_LOG_CHANGED" and arg ~= "player" then
         return
     elseif event == "QUEST_WATCH_UPDATE" and A._updatingWatches then
         return
     elseif event == "QUEST_DETAIL" or event == "QUEST_PROGRESS" or event == "QUEST_COMPLETE" then
+        if event == "QUEST_DETAIL" and GetTitleText then
+            local qid = GetQuestID and GetQuestID() or nil
+            recordNpcAvailableQuest(qid, GetTitleText(), nil, QuestIsDaily and QuestIsDaily())
+        end
         if A.db and A.db.autoQuest and not (IsShiftKeyDown and IsShiftKeyDown()) then
             if event == "QUEST_DETAIL" and AcceptQuest then
                 if not QuestGetAutoAccept or not QuestGetAutoAccept() then AcceptQuest() end

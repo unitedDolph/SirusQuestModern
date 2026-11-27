@@ -402,3 +402,352 @@ function A:GetPoints(questID)
     quest.points = points
     return points
 end
+
+-- Built-in Questie-style Available Quests & Quest Hubs catalog by GetCurrentMapAreaID()
+-- Format per entry: { questID, questLevel, minLevel, faction ("A"/"H"/nil), xPct, yPct, titleRu, giverRu, isDaily }
+local availableQuestsByMap = {
+    -- Sirus Custom Zones (Norderon 954, Gilneas 956/962, Lost Island 898, Tel'Abim 972, Tol'Garod 946, Quel'Danas 500, Dalaran 505)
+    [954] = {
+        { 26050, 2, 1, "A", 51.2, 31.5, "Призыв к оружию в Нордероне", "Хранитель Таэдрис", false },
+        { 26051, 3, 1, "A", 51.2, 31.5, "Усмирение духов леса", "Хранитель Таэдрис", false },
+        { 26054, 3, 1, "A", 51.2, 31.5, "Естественные враги", "Следопыт Аэлин", false },
+        { 26060, 5, 3, "A", 48.4, 36.2, "Тень над руинами", "Часовой Лираэль", false },
+        { 26072, 8, 5, "A", 44.6, 42.8, "Очищение источников", "Жрица Элуны Селана", false },
+        { 26085, 11, 8, "A", 39.5, 51.4, "Защита шпиля Рассвета", "Лорд Вальдрен", false },
+    },
+    [962] = {
+        { 26110, 2, 1, "A", 58.6, 48.2, "Оборона торговой площади", "Принц Лиам Седогрив", false },
+        { 26115, 5, 3, "A", 54.2, 53.8, "Ночной вой за стеной", "Лорд Годфри", false },
+        { 26128, 9, 6, "A", 46.8, 61.4, "Спасение выживших в Дубраве", "Генн Седогрив", false },
+    },
+    [898] = {
+        { 26201, 2, 1, nil, 49.5, 62.0, "Крушение у берегов острова", "Старший механик Гизмо", false },
+        { 26208, 5, 3, nil, 52.8, 49.4, "Припасы из обломков", "Торговец Скрудж", false },
+        { 26219, 9, 6, nil, 45.2, 37.6, "Секреты вулканической пещеры", "Барон Ревилгаз", false },
+    },
+    [972] = {
+        { 26305, 3, 1, nil, 53.4, 58.2, "Тропическая угроза Тель'Абима", "Старейшина Зулани", false },
+        { 26314, 7, 4, nil, 47.8, 44.6, "Золотые банановые рощи", "Торговец Рашид", false },
+    },
+    [946] = {
+        { 27001, 80, 80, "A", 58.4, 52.6, "Контракты Тол'Гарода: Зачистка", "Вербовщик Альянса", true },
+        { 27002, 80, 80, "A", 59.1, 51.8, "Патрулирование тюремного блока", "Капитан Авангарда", true },
+        { 27011, 80, 80, "H", 41.8, 47.4, "Контракты Тол'Гарода: Натиск", "Воевода Кор'крона", true },
+        { 27012, 80, 80, "H", 42.5, 48.2, "Подавление бунта узников", "Тёмный следопыт Вера", true },
+        { 27020, 80, 80, nil, 50.2, 38.6, "Охота на элитных стражей", "Искатель реликвий", true },
+    },
+    [500] = {
+        { 11532, 70, 70, nil, 47.4, 30.6, "Отвлечь внимание на Берегу Зелёных Жабр", "Капитан Терис Рассветное Пламя", true },
+        { 11537, 70, 70, nil, 47.8, 35.2, "Битва должна продолжаться", "Предвестник Инууро", true },
+        { 11546, 70, 70, nil, 50.4, 38.8, "Открытие портала Расколотого Солнца", "Экзарх Насуун", true },
+        { 11547, 70, 70, nil, 48.5, 40.2, "Знай свою линию крови", "Магистр Иластар", true },
+    },
+    [505] = {
+        { 28001, 80, 80, nil, 49.8, 48.2, "Испытание Чести / Поставки Джулии", "Джулия (У Фонтана)", true },
+        { 28002, 80, 80, nil, 49.4, 48.6, "Охота на Великих Чудовищ", "Лили (У Фонтана)", true },
+        { 28003, 80, 80, nil, 50.2, 48.0, "Приключения новичка и Категории", "Сирус (У Фонтана)", false },
+        { 13245, 80, 78, nil, 29.8, 75.6, "Время действовать (Героическое подземелье)", "Верховный маг Лан'далок", true },
+    },
+    -- Classic Starter & Leveling Zones
+    [31] = { -- Elwynn Forest
+        { 783,  1, 1, "A", 48.2, 42.9, "Угроза изнутри", "Заместитель Уиллем", false },
+        { 7,    2, 1, "A", 48.9, 41.6, "Зачистка лагеря кобольдов", "Маршал Макбрайд", false },
+        { 33,   2, 1, "A", 48.9, 40.2, "Волки за границей", "Иган Пелфрей", false },
+        { 15,   3, 2, "A", 48.9, 41.6, "Разведка на Эхо-кряже", "Маршал Макбрайд", false },
+        { 18,   4, 2, "A", 48.2, 42.9, "Братство Справедливости", "Заместитель Уиллем", false },
+        { 21,   5, 3, "A", 48.9, 41.6, "Схватка на Эхо-кряже", "Маршал Макбрайд", false },
+        { 60,   6, 5, "A", 42.1, 65.9, "Свечи кобольдов", "Уильям Пестл", false },
+        { 47,   7, 5, "A", 42.1, 67.3, "Обмен золотой пыли", "Реми Два Разреза", false },
+        { 3904, 5, 4, "A", 50.7, 39.3, "Урожай Милли", "Милли Олсворт", false },
+        { 11,  10, 7, "A", 24.2, 74.5, "Награда за гноллов Речной Лапы", "Заместитель Райнер", false },
+    },
+    [40] = { -- Westfall
+        { 64,  12,  9, "A", 59.9, 19.4, "Забытая фамильная реликвия", "Фермер хмуробров", false },
+        { 36,  12,  9, "A", 59.9, 19.4, "Рагу Западного Края", "Сальма Сальдин", false },
+        { 12,  14, 11, "A", 56.3, 47.5, "Народное ополчение", "Гриан Камнегрив", false },
+        { 102, 15, 11, "A", 56.3, 47.5, "Патрулирование Западного Края", "Капитан Данувин", false },
+    },
+    [37] = { -- Redridge
+        { 244, 16, 14, "A", 15.3, 71.5, "Нашествие гноллов", "Стражник Паркер", false },
+        { 125, 16, 14, "A", 32.1, 48.6, "Потерянные инструменты", "Верховный смотритель Осборн", false },
+        { 20,  21, 17, "A", 30.0, 44.5, "Угроза Чёрной горы", "Маршал Маррис", false },
+    },
+    [35] = { -- Duskwood
+        { 163, 20, 18, "A", 75.8, 45.3, "Холм Воронов", "Элейн Каревин", false },
+        { 56,  23, 19, "A", 73.6, 46.9, "Ночной Дозор", "Командир Алтея Чёрное Дерево", false },
+        { 95,  24, 20, "A", 73.9, 44.5, "Месть Свена", "Клерк Дальтри", false },
+    },
+    [28] = { -- Dun Morogh
+        { 179,  1, 1, "A", 29.9, 71.2, "Гномьи хлопоты", "Стен Сталевар", false },
+        { 170,  2, 1, "A", 29.7, 71.3, "Новая угроза", "Балирик Ледобород", false },
+        { 317,  6, 5, "A", 47.2, 52.2, "Запасы для реактивного парового танка", "Пилот Бellowfiz", false },
+        { 313,  9, 6, "A", 46.8, 52.4, "Ледяное логово", "Рудра Амберстил", false },
+    },
+    [36] = { -- Loch Modan
+        { 224, 12, 10, "A", 33.9, 50.9, "В защиту королевских земель", "Альпинист Кобблфлинт", false },
+        { 416, 13, 10, "A", 34.8, 49.3, "Ловля крыс", "Горный пехотинец Кадрелл", false },
+        { 267, 14, 11, "A", 24.7, 18.4, "Угроза троггов", "Капитан Ругк", false },
+    },
+    [42] = { -- Teldrassil
+        { 456,  1, 1, "A", 58.7, 44.3, "Равновесие природы", "Консерватор Ильталайн", false },
+        { 458,  3, 1, "A", 57.9, 45.1, "Защитница леса", "Меларит", false },
+        { 488,  6, 4, "A", 60.9, 68.5, "Поручения Зенна", "Зенн Грязнокопыт", false },
+        { 487,  8, 5, "A", 56.1, 57.7, "Дорога в Дарнас", "Лунная жрица Амара", false },
+    },
+    [5] = { -- Durotar
+        { 4641, 1, 1, "H", 42.1, 68.3, "Твоё место в мире", "Калтанк", false },
+        { 788,  2, 1, "H", 42.1, 68.3, "Острые клыки", "Горонек", false },
+        { 789,  3, 1, "H", 42.1, 68.3, "Жало скорпида", "Горонек", false },
+        { 790,  4, 2, "H", 40.6, 62.6, "Саркот", "Хана'зуа", false },
+        { 784,  6, 4, "H", 51.9, 43.5, "Разбить предателей", "Газток", false },
+        { 834,  9, 6, "H", 52.0, 43.4, "Ветры в пустыне", "Резлак", false },
+    },
+    [10] = { -- Mulgore
+        { 747,  1, 1, "H", 44.9, 77.1, "Охота начинается", "Вождь Соколиный Ветер", false },
+        { 750,  3, 1, "H", 44.9, 77.1, "Охота продолжается", "Вождь Соколиный Ветер", false },
+        { 745,  7, 5, "H", 47.5, 60.2, "Раздел земли", "Баин Кровавое Копыто", false },
+    },
+    [12] = { -- The Barrens
+        { 871, 12,  9, "H", 52.2, 31.0, "Пресечь нападения иглогривов", "Торк", false },
+        { 844, 13, 10, "H", 51.5, 30.8, "Угроза равнинных долгоногов", "Сергра Тёмный Шип", false },
+        { 869, 15, 11, "H", 51.9, 30.3, "Воры ящеров", "Газрог", false },
+        { 887, 16, 13, "H", 63.1, 37.2, "Флибустьеры Южных морей", "Газлоу", false },
+    },
+    [21] = { -- Tirisfal Glades
+        { 363,  1, 1, "H", 30.2, 71.7, "Внезапное пробуждение", "Гробовщик Мордо", false },
+        { 380,  3, 1, "H", 32.2, 66.0, "Паучья лощина", "Исполнитель Аррен", false },
+        { 358,  7, 5, "H", 61.7, 52.3, "Расхитители могил", "Магистрат Севрен", false },
+    },
+    [463] = { -- Eversong Woods
+        { 8325, 1, 1, "H", 38.0, 21.0, "Возвращение Солнечного Скитальца", "Магистр Эрона", false },
+        { 8334, 3, 1, "H", 37.2, 18.9, "Агрессия", "Фонарщик Калион", false },
+        { 8472, 7, 5, "H", 48.2, 46.0, "Неисправные магические стражи", "Магистр Джаренис", false },
+    },
+    [465] = { -- Azuremyst Isle
+        { 9279, 1, 1, "A", 84.2, 43.0, "Вы выжили!", "Мегалон", false },
+        { 9283, 3, 1, "A", 79.9, 47.1, "Спасение выживших!", "Залдуун", false },
+        { 9506, 7, 5, "A", 48.4, 51.8, "Маленькое начало", "Адмирал Одесий", false },
+    },
+    [38] = { -- Stranglethorn Vale
+        { 185, 31, 28, nil, 35.7, 10.8, "Охота на тигров", "Адженблад", false },
+        { 190, 31, 28, nil, 35.6, 10.6, "Охота на пантер", "Сэр С. Дж. Эрнестуэй", false },
+        { 194, 34, 30, nil, 35.6, 10.7, "Охота на ящеров", "Хеминг Эрнестуэй", false },
+        { 606, 40, 36, nil, 27.1, 77.2, "Напугать Шаткого", "Красавчик Дункан", false },
+    },
+    [162] = { -- Tanaris
+        { 1690, 43, 40, nil, 52.4, 28.5, "Разбойники Пустынных Скитальцев", "Главный инженер Насос", false },
+        { 1707, 44, 40, nil, 52.4, 28.5, "Охотники за бурдюками с водой", "Стюард Времени", false },
+    },
+    -- Outland (TBC) Zones
+    [466] = { -- Hellfire Peninsula
+        { 10119, 58, 58, "A", 56.6, 66.7, "Через Тёмный портал", "Командир Дюрон", false },
+        { 10141, 60, 58, "A", 54.7, 62.8, "Легион возрождён", "Данат Троллебой", false },
+        { 10120, 58, 58, "H", 54.9, 36.0, "Прибытие в Запределье", "Воевода Дар'тун", false },
+        { 10124, 60, 58, "H", 55.0, 36.0, "Передовой пост: Траллмар", "Назгрел", false },
+    },
+    [468] = { -- Zangarmarsh
+        { 9777, 62, 60, nil, 78.5, 62.9, "Споры Фунгорры", "Лаурана Тала'сир", false },
+        { 9802, 62, 60, nil, 79.1, 65.3, "Растения Зангартопи", "Лореанна", false },
+    },
+    [478] = { -- Nagrand
+        { 9917, 65, 64, nil, 71.6, 40.5, "Охота на копытеней", "Гарольд Лейн", false },
+        { 9854, 65, 64, nil, 71.6, 40.5, "Охота на ветрокрылов", "Шейдрек", false },
+        { 9962, 66, 65, nil, 42.8, 20.7, "Кольцо Крови: Сломанный Палец", "Гургток", false },
+    },
+    -- Northrend (WotLK) Zones
+    [487] = { -- Borean Tundra
+        { 11672, 68, 68, "A", 58.9, 68.7, "Призыв к службе в Крепости Отваги", "Вербовщик Альянса", false },
+        { 11791, 69, 68, "A", 57.7, 69.1, "Уведомить Арлоса", "Генерал Арлос", false },
+        { 11632, 68, 68, "H", 41.4, 53.6, "Что приносит холодный ветер", "Адский Крик Гаррош", false },
+        { 11585, 69, 68, "H", 43.3, 55.4, "Дозор Адского Крика", "Верховный правитель Саурфанг", false },
+        { 11864, 70, 68, nil, 45.3, 33.4, "Заявление о намерениях (Д.Э.Г.О.Ж.)", "Архидруид Латорий", false },
+    },
+    [492] = { -- Howling Fjord
+        { 11243, 68, 68, "A", 60.5, 61.1, "Если Валгард падёт...", "Защитник Моррисон", false },
+        { 11270, 68, 68, "H", 78.6, 31.2, "Война есть ад", "Аптекарь Лисидон", false },
+        { 11460, 70, 68, nil, 24.5, 57.8, "Доверие надо заслужить", "Хидарик", false },
+    },
+    [489] = { -- Dragonblight
+        { 12065, 72, 71, "A", 77.1, 50.2, "Средоточие на берегу", "Образ архимага Модеры", false },
+        { 11958, 72, 71, "H", 36.6, 46.5, "Ничто не пропадёт даром", "Властитель Агмар", false },
+        { 12166, 73, 71, nil, 59.5, 54.6, "Жидкий огонь Элуны", "Стражница Кодра", false },
+    },
+    [491] = { -- Grizzly Hills
+        { 12212, 74, 73, "A", 31.8, 59.4, "Пополнение запасов лагеря", "Дровосек Дрейк", false },
+        { 12183, 74, 73, "H", 65.2, 47.4, "Подходящий облик", "Разведчик Воробьёв", false },
+    },
+    [497] = { -- Zul'Drak
+        { 12501, 75, 74, nil, 14.0, 73.8, "Призыв к оружию у Серебряной заставы", "Командир Кунц", false },
+        { 12932, 75, 74, nil, 48.1, 63.9, "Амфитеатр Страданий: Иггдрас!", "Гургток", false },
+    },
+    [494] = { -- Sholazar Basin
+        { 12521, 76, 75, nil, 27.1, 58.6, "Где, во имя всего святого, Хеминг Эрнестуэй?", "Монте Маззлшот", false },
+        { 12524, 76, 75, nil, 27.1, 58.7, "Приключение в компании Гранта", "Хеминг Эрнестуэй", false },
+    },
+    [496] = { -- The Storm Peaks
+        { 12843, 77, 77, nil, 41.2, 86.1, "Они забрали наших мужчин!", "Гретхен Искрошип", false },
+        { 12970, 78, 77, nil, 41.2, 86.1, "Встреча с Хьялти", "Торим / К-3", false },
+    },
+    [493] = { -- Icecrown
+        { 13036, 78, 77, nil, 87.5, 75.8, "Честь превыше всего", "Верховный лорд Тирион Фордринг", false },
+        { 13104, 79, 77, nil, 79.3, 72.8, "Ещё раз в пролом, герой", "Верховный лорд Тирион Фордринг", false },
+    },
+}
+
+local externalAvailCache = {}
+
+local function getPlayerFactionCode()
+    if not UnitFactionGroup then return nil end
+    local fac = UnitFactionGroup("player")
+    if fac == "Alliance" then return "A" end
+    if fac == "Horde" then return "H" end
+    return nil
+end
+
+local function buildExternalAvailableForMap(mapID)
+    if externalAvailCache[mapID] then return externalAvailCache[mapID] end
+    local list = {}
+    externalAvailCache[mapID] = list
+
+    if db and type(db.QuestPointers) == "table" then
+        for qid in pairs(db.QuestPointers) do
+            if type(qid) == "number" then
+                local started = query("QueryQuestSingle", qid, "startedBy")
+                local npcs = type(started) == "table" and started[1]
+                if type(npcs) == "table" and npcs[1] then
+                    local npcID = npcs[1]
+                    local sp = query(creatureQuery, npcID, "spawns")
+                    if type(sp) == "table" then
+                        for area, coords in pairs(sp) do
+                            local resolvedMap = resolveAreaMap(area)
+                            if resolvedMap == mapID and type(coords) == "table" and type(coords[1]) == "table" then
+                                local name = query("QueryQuestSingle", qid, "name") or ("Задание #" .. qid)
+                                local qLvl = tonumber(query("QueryQuestSingle", qid, "questLevel")) or 1
+                                local minLvl = tonumber(query("QueryQuestSingle", qid, "requiredLevel")) or 1
+                                local pre = query("QueryQuestSingle", qid, "preQuestSingle")
+                                local giverName = query(creatureQuery, npcID, "name") or "Квестодатель"
+                                list[#list + 1] = {
+                                    id = qid,
+                                    level = math.max(1, qLvl),
+                                    minLevel = math.max(1, minLvl),
+                                    x = coords[1][1],
+                                    y = coords[1][2],
+                                    title = name,
+                                    giver = giverName,
+                                    pre = type(pre) == "table" and pre[1] or nil,
+                                }
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    elseif pf and pf.quests and pf.quests.data and pf.units and pf.units.data then
+        for qid, qdata in pairs(pf.quests.data) do
+            if type(qid) == "number" and type(qdata) == "table" and qdata.start and type(qdata.start.U) == "table" then
+                local npcID = qdata.start.U[1]
+                local udata = npcID and pf.units.data[npcID]
+                if udata and type(udata.coords) == "table" then
+                    for _, c in ipairs(udata.coords) do
+                        if type(c) == "table" and resolveAreaMap(c[3]) == mapID then
+                            local qLoc = pf.quests.loc and pf.quests.loc[qid]
+                            local uLoc = pf.units.loc and pf.units.loc[npcID]
+                            list[#list + 1] = {
+                                id = qid,
+                                level = tonumber(qdata.lvl) or 1,
+                                minLevel = tonumber(qdata.min) or 1,
+                                x = c[1],
+                                y = c[2],
+                                title = (type(qLoc) == "table" and qLoc.T) or ("Задание #" .. qid),
+                                giver = uLoc or "Квестодатель",
+                                pre = type(qdata.pre) == "table" and qdata.pre[1] or nil,
+                            }
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
+function A:GetAvailableQuests(mapID, floor)
+    local out = {}
+    if not mapID or mapID <= 0 or (floor and floor > 0) then return out end
+    local pLevel = (UnitLevel and tonumber(UnitLevel("player"))) or 80
+    local pFac = getPlayerFactionCode()
+    local showAll = self.db and self.db.showAllAvailableLevels
+    local seenIDs, seenTitles = {}, {}
+
+    local function consider(qid, lvl, minLvl, fac, xPct, yPct, title, giver, isDaily, preQuest)
+        if type(xPct) ~= "number" or type(yPct) ~= "number" or xPct <= 0 or xPct >= 100 or yPct <= 0 or yPct >= 100 then
+            return
+        end
+        if fac and pFac and fac ~= pFac then return end
+        if qid and qid > 0 then
+            if seenIDs[qid] then return end
+            if self.IsQuestCompletedOrActive and self:IsQuestCompletedOrActive(qid) then return end
+        elseif title and self.byTitle and self.byTitle[title] then
+            return
+        end
+        if preQuest and type(_G.IsQuestCompleted) == "function" then
+            local okP, preDone = pcall(_G.IsQuestCompleted, preQuest)
+            if okP and not preDone then return end
+        end
+        local reqMin = tonumber(minLvl) or 1
+        local qLvl = tonumber(lvl) or reqMin
+        if not showAll then
+            if pLevel + 4 < reqMin then return end
+            if not isDaily and pLevel - qLvl > 12 then return end
+        end
+        if qid and qid > 0 then seenIDs[qid] = true end
+        if title then
+            if seenTitles[title] and (not qid or qid == 0) then return end
+            seenTitles[title] = true
+        end
+        out[#out + 1] = {
+            id = qid or 0,
+            level = qLvl,
+            minLevel = reqMin,
+            map = mapID,
+            floor = 0,
+            x = xPct / 100,
+            y = yPct / 100,
+            kind = "available",
+            title = title or "Доступное задание",
+            giver = giver or "Квестодатель",
+            daily = isDaily and true or false,
+            label = string.format("! %s (%s)", title or "Задание", giver or "NPC"),
+        }
+    end
+
+    -- 1. Live-learned quest givers from player interactions in Sirus
+    local learned = self.db and self.db.learnedAvailable and self.db.learnedAvailable[mapID]
+    if type(learned) == "table" then
+        for _, item in ipairs(learned) do
+            consider(item.id, item.level, 1, nil, item.x, item.y, item.title, item.giver, item.daily, nil)
+        end
+    end
+
+    -- 2. Built-in Sirus + Classic/TBC/WotLK Quest Hubs catalog
+    local builtin = availableQuestsByMap[mapID]
+    if builtin then
+        for _, r in ipairs(builtin) do
+            consider(r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], nil)
+        end
+    end
+
+    -- 3. Optional QuestieDB / pfDB runtime bridge if installed
+    for _, ext in ipairs(buildExternalAvailableForMap(mapID)) do
+        consider(ext.id, ext.level, ext.minLevel, nil, ext.x, ext.y, ext.title, ext.giver, false, ext.pre)
+    end
+
+    table.sort(out, function(a, b)
+        if a.daily ~= b.daily then return a.daily end
+        if a.level ~= b.level then return a.level < b.level end
+        return (a.title or "") < (b.title or "")
+    end)
+    return out
+end
