@@ -1,0 +1,352 @@
+local A, U = SirusQuestModern, SirusQuestModern.UI
+local panel, arrow, title, status, counter, clearWayBtn, itemBtn
+local quest, points, current = nil, {}, 0
+local pendingItemUpdate = false
+
+local function same(a, b)
+    return a and b and a.map == b.map and (a.floor or 0) == (b.floor or 0)
+        and a.x == b.x and a.y == b.y and a.kind == b.kind
+end
+
+local function rotate(angle)
+    -- Positive bearing is clockwise on a north-up map. Rotate sampled texture accordingly.
+    local c, s = math.cos(angle), math.sin(angle)
+    arrow:SetTexCoord(0.5 - 0.5 * c - 0.5 * s, 0.5 + 0.5 * s - 0.5 * c,
+                      0.5 - 0.5 * c + 0.5 * s, 0.5 + 0.5 * s + 0.5 * c,
+                      0.5 + 0.5 * c - 0.5 * s, 0.5 - 0.5 * s - 0.5 * c,
+                      0.5 + 0.5 * c + 0.5 * s, 0.5 - 0.5 * s + 0.5 * c)
+end
+
+local function resolveZoneSize(mapID, floor)
+    if floor ~= 0 then return nil end
+    if A.MapSizes and mapID and A.MapSizes[mapID] then
+        return A.MapSizes[mapID]
+    end
+    local tex = GetMapInfo and GetMapInfo()
+    if tex and A.MapExtentsByTexture and A.MapExtentsByTexture[tex] then
+        return A.MapExtentsByTexture[tex]
+    end
+    return nil
+end
+
+local function update()
+    local p = points[current]
+    arrow:Hide()
+    if not p then
+        status:SetTextColor(0.65, 0.68, 0.74)
+        status:SetText("Координаты цели неизвестны")
+        return
+    end
+    local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
+    local mapID = GetCurrentMapAreaID and GetCurrentMapAreaID()
+    if mapID ~= p.map or floor ~= (p.floor or 0) then
+        status:SetTextColor(0.86, 0.75, 0.48)
+        status:SetText("Цель в другой зоне (ПКМ в трекере - карта)")
+        return
+    end
+    if floor > 0 and (not GetPlayerDungeonMapLevel or GetPlayerDungeonMapLevel() ~= floor) then
+        status:SetTextColor(0.86, 0.75, 0.48)
+        status:SetText("Этаж игрока не подтверждён")
+        return
+    end
+    local x, y = GetPlayerMapPosition("player")
+    if not A:ValidMapPosition(x, y) then
+        status:SetTextColor(0.65, 0.68, 0.74)
+        status:SetText("Позиция игрока недоступна")
+        return
+    end
+    local size = resolveZoneSize(mapID, floor)
+    local w, h
+    if size then
+        w, h = size[1], size[2]
+    elseif floor == 0 and type(p.widthYards) == "number" and p.widthYards > 0
+            and type(p.heightYards) == "number" and p.heightYards > 0 then
+        w, h = p.widthYards, p.heightYards
+    end
+    local dx, dy = (p.x - x) * (w or 1002), (p.y - y) * (h or 668)
+    local dist = math.sqrt(dx * dx + dy * dy)
+    if dist == 0 or (w and dist <= 6) then
+        if p.kind == "waypoint" and A.customWaypoint == p then
+            A.customWaypoint = nil
+            if A.ShowQuestToast then A:ShowQuestToast("Путевая точка", "Вы прибыли в указанную точку!", true) end
+            if A.RefreshMap then A:RefreshMap() end
+            if A.RefreshMinimapPins then A:RefreshMinimapPins() end
+            A:RefreshNavigation()
+            return
+        end
+        status:SetTextColor(0.38, 0.94, 0.54)
+        status:SetText("Вы у цели задания!")
+        return
+    end
+    if w then
+        local yds = math.floor(dist + 0.5)
+        if yds < 30 then
+            status:SetTextColor(0.42, 0.94, 0.56)
+        elseif yds < 120 then
+            status:SetTextColor(0.98, 0.86, 0.46)
+        else
+            status:SetTextColor(0.84, 0.88, 0.94)
+        end
+        status:SetText(string.format("%d ярд. | %.1f, %.1f", yds, p.x * 100, p.y * 100))
+    else
+        status:SetTextColor(0.84, 0.88, 0.94)
+        status:SetText(string.format("Направление к точке (%.1f, %.1f)", p.x * 100, p.y * 100))
+    end
+    local facing = GetPlayerFacing and GetPlayerFacing()
+    if facing then
+        rotate(math.atan2(dx, -dy) + facing)
+        arrow:Show()
+    end
+end
+
+local function createPanel()
+    panel = U.Panel("SirusQuestModernNavigation", UIParent)
+    panel:SetSize(288, 56)
+    panel:SetClampedToScreen(true)
+    panel:SetMovable(true)
+    panel:EnableMouse(true)
+    panel:RegisterForDrag("LeftButton")
+    panel:SetScript("OnDragStart", function(self)
+        if not A.db.locked then self:StartMoving() end
+    end)
+    panel:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if self:GetCenter() and UIParent and UIParent.GetWidth then
+            local cx, top = self:GetCenter(), self:GetTop()
+            local scale = self:GetScale() or 1
+            A.db.navX = cx - (UIParent:GetWidth() / scale) * 0.5
+            A.db.navY = top - (UIParent:GetHeight() / scale)
+        end
+    end)
+    panel:SetScript("OnMouseUp", function(_, btn)
+        if btn == "RightButton" and A.ToggleSettings then
+            A:ToggleSettings()
+        end
+    end)
+
+    arrow = panel:CreateTexture(nil, "ARTWORK")
+    arrow:SetSize(30, 30)
+    arrow:SetPoint("LEFT", 8, 0)
+    arrow:SetTexture("Interface\\Minimap\\MinimapArrow")
+
+    title = U.Text(panel, "GameFontNormal")
+    title:SetPoint("TOPLEFT", 44, -9)
+    title:SetSize(180, 16)
+    title:SetTextColor(0.98, 0.88, 0.55)
+
+    status = U.Text(panel, "GameFontHighlightSmall")
+    status:SetPoint("BOTTOMLEFT", 44, 8)
+    status:SetSize(184, 14)
+
+    for i, label in ipairs({"<", ">"}) do
+        local step = i == 1 and -1 or 1
+        local b = U.Button(panel, label, 22, function() A:NextPoint(step) end, 19)
+        b:SetPoint("TOPRIGHT", -31 + (i - 1) * 24, -7)
+    end
+    clearWayBtn = U.Button(panel, "X", 20, function()
+        A:ClearCustomWaypoint()
+    end, 19)
+    clearWayBtn:SetPoint("TOPRIGHT", -55, -7)
+    clearWayBtn:Hide()
+    counter = U.Text(panel, "GameFontHighlightSmall")
+    counter:SetPoint("BOTTOMRIGHT", -9, 9)
+    counter:SetTextColor(0.72, 0.76, 0.84)
+
+    local elapsed = 0
+    panel:SetScript("OnUpdate", function(_, dt)
+        elapsed = elapsed + (dt or 0)
+        if elapsed >= 0.12 then
+            elapsed = 0
+            update()
+        end
+    end)
+end
+
+local function showTarget()
+    local p = points[current]
+    local q = A.byID[quest]
+    title:SetText((p and p.label) or (q and q.title) or "Цель задания")
+    counter:SetText(#points > 0 and (current .. "/" .. #points) or "")
+    update()
+end
+
+local function hasVisibleNativeItemButton()
+    if _G.ObjectiveTrackerFrame and _G.ObjectiveTrackerFrame.IsVisible and _G.ObjectiveTrackerFrame:IsVisible()
+        and type(_G.QuestObjectiveTracker) == "table"
+        and type(_G.QuestObjectiveTracker.usedRightEdgeFrames) == "table" then
+        for _, f in pairs(_G.QuestObjectiveTracker.usedRightEdgeFrames) do
+            if f and f.IsVisible and f:IsVisible() then return true end
+        end
+    end
+    if _G.WatchFrame and _G.WatchFrame.IsVisible and _G.WatchFrame:IsVisible() then
+        for i = 1, 10 do
+            local wfItem = _G["WatchFrameItem" .. i]
+            if wfItem and wfItem.IsVisible and wfItem:IsVisible() then return true end
+        end
+    end
+    return false
+end
+
+local function updateQuestItemButton()
+    if InCombatLockdown and InCombatLockdown() then
+        pendingItemUpdate = true
+        return
+    end
+    pendingItemUpdate = false
+    local compat = A.GetCompatState and A:GetCompatState() or {}
+    if not A.db or not A.db.questItemButton or not panel or not panel:IsShown()
+        or (compat.auto and hasVisibleNativeItemButton()) then
+        if itemBtn then itemBtn:Hide() end
+        return
+    end
+    local q = A.selected and A.byID[A.selected]
+    if not (q and q.itemLink and q.itemIcon and not q.complete) then
+        for _, cand in ipairs(A.quests or {}) do
+            if cand.itemLink and cand.itemIcon and not cand.complete then
+                q = cand
+                break
+            end
+        end
+    end
+    if not (q and q.itemLink and q.itemIcon and not q.complete) then
+        if itemBtn then itemBtn:Hide() end
+        return
+    end
+    if not itemBtn then
+        local ok, btn = pcall(CreateFrame, "Button", "SirusQuestModernQuestItemButton", UIParent, "SecureActionButtonTemplate")
+        if not ok or not btn then return end
+        itemBtn = btn
+        itemBtn:SetSize(38, 38)
+        itemBtn:RegisterForClicks("AnyUp")
+        local bg = itemBtn:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetTexture(0.05, 0.06, 0.09, 0.95)
+        local border = itemBtn:CreateTexture(nil, "OVERLAY")
+        border:SetPoint("TOPLEFT", -1, 1)
+        border:SetPoint("BOTTOMRIGHT", 1, -1)
+        border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
+        itemBtn.icon = itemBtn:CreateTexture(nil, "ARTWORK")
+        itemBtn.icon:SetPoint("TOPLEFT", 3, -3)
+        itemBtn.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+        itemBtn.charges = U.Text(itemBtn, "GameFontNormalSmall", "")
+        itemBtn.charges:SetPoint("BOTTOMRIGHT", -2, 2)
+        itemBtn:SetScript("OnEnter", function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine("Предмет задания", 0.98, 0.86, 0.48)
+            if self.questTitle then GameTooltip:AddLine(self.questTitle, 0.85, 0.90, 0.96) end
+            GameTooltip:AddLine("ЛКМ: Использовать квестовый предмет", 0.45, 0.92, 0.58)
+            GameTooltip:Show()
+        end)
+        itemBtn:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+    end
+    local itemName = q.itemLink:match("%[(.-)%]") or q.itemLink
+    if itemBtn.SetAttribute then
+        itemBtn:SetAttribute("type", "item")
+        itemBtn:SetAttribute("item", itemName)
+    end
+    itemBtn.questTitle = q.title
+    itemBtn.icon:SetTexture(q.itemIcon)
+    itemBtn.charges:SetText((q.itemCharges and q.itemCharges > 1) and tostring(q.itemCharges) or "")
+    itemBtn:SetScale(A.db.scale)
+    itemBtn:ClearAllPoints()
+    itemBtn:SetPoint("RIGHT", panel, "LEFT", -6, 0)
+    itemBtn:Show()
+end
+
+local combatWatcher = CreateFrame("Frame")
+combatWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+combatWatcher:SetScript("OnEvent", function()
+    if pendingItemUpdate then updateQuestItemButton() end
+end)
+
+function A:SetCustomWaypoint(mapID, floor, xNorm, yNorm, label)
+    if not mapID or mapID <= 0 or not self:ValidMapPosition(xNorm, yNorm) then return false end
+    local size = (not floor or floor == 0) and self.MapSizes and self.MapSizes[mapID]
+    self.customWaypoint = {
+        map = mapID,
+        floor = floor or 0,
+        x = xNorm,
+        y = yNorm,
+        kind = "waypoint",
+        label = label or string.format("Точка %.1f, %.1f", xNorm * 100, yNorm * 100),
+        widthYards = size and size[1],
+        heightYards = size and size[2],
+    }
+    if self.RefreshMap then self:RefreshMap() end
+    if self.RefreshMinimapPins then self:RefreshMinimapPins() end
+    self:RefreshNavigation()
+    return true
+end
+
+function A:ClearCustomWaypoint()
+    if not self.customWaypoint then return end
+    self.customWaypoint = nil
+    if self.RefreshMap then self:RefreshMap() end
+    if self.RefreshMinimapPins then self:RefreshMinimapPins() end
+    self:RefreshNavigation()
+end
+
+function A:RefreshNavigation()
+    local compat = self.GetCompatState and self:GetCompatState() or {}
+    local hasQuest = self.selected and self.byID[self.selected] ~= nil
+    if not self.db or not self.db.navigation or compat.skipArrow or (not hasQuest and not self.customWaypoint) then
+        if panel then panel:Hide() end
+        if itemBtn and not (InCombatLockdown and InCombatLockdown()) then itemBtn:Hide() end
+        quest, points, current = nil, {}, 0
+        return
+    end
+    if not panel then createPanel() end
+    if self.customWaypoint then
+        quest = self.selected
+        points = { self.customWaypoint }
+        current = 1
+        if clearWayBtn then clearWayBtn:Show() end
+    else
+        if clearWayBtn then clearWayBtn:Hide() end
+        local old = quest == self.selected and points[current]
+        quest, points = self.selected, self:MapPoints(self.selected)
+        current = #points > 0 and 1 or 0
+        if current > 0 then
+            local foundSpecific = false
+            for i, p in ipairs(points) do
+                if p.kind == "object" then current = i foundSpecific = true break end
+            end
+            if not foundSpecific then
+                for i, p in ipairs(points) do
+                    if not p.isFallbackArea then current = i break end
+                end
+            end
+        end
+        for i, p in ipairs(points) do
+            if same(old, p) then current = i break end
+        end
+    end
+    panel:SetScale(self.db.scale)
+    panel:SetAlpha(self.db.alpha)
+    panel:ClearAllPoints()
+    panel:SetPoint("TOP", UIParent, "TOP", self.db.navX or 0, self.db.navY or -62)
+    panel:Show()
+    showTarget()
+    updateQuestItemButton()
+end
+
+function A:SetNavigationPoint(id, point)
+    if id ~= quest then return end
+    for i, p in ipairs(points) do
+        if same(point, p) then
+            current = i
+            showTarget()
+            return
+        end
+    end
+end
+
+function A:NextPoint(delta)
+    if #points == 0 or not panel or not panel:IsShown() then return end
+    current = 1 + ((current - 1 + delta) % #points)
+    showTarget()
+end

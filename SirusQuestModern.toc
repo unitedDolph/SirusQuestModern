@@ -1,0 +1,23 @@
+## Interface: 30300
+## Title: Sirus Quest Modern
+## Title-ruRU: Sirus Quest Modern - Современные задания
+## Notes: Retail-style quest tracker, world map, minimap pins, navigation and automatic quest mob nameplate highlighting for Sirus 3.3.5a.
+## Notes-ruRU: Современный трекер, карта, точки объектов на миникарте, навигация и подсветка квестовых мобов для Sirus 3.3.5a (Neverest x3).
+## Author: unitedDolph
+## Version: 1.2.0
+## X-Sirus-Update: https://github.com/unitedDolph/SirusQuestModern/tree/main
+## X-Sirus-Category: 13
+## SavedVariables: SirusQuestModernDB
+## OptionalDeps: Questie, Questie-335, Questie-Sirus, pfQuest
+
+Core.lua
+UI.xml
+UI.lua
+QuestDatabase.lua
+QuestMatcher.lua
+QuestTracker.lua
+NameplateHighlight.lua
+WorldMap.lua
+Navigation.lua
+Settings.lua
+Debug.lua

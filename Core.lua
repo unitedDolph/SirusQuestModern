@@ -1,0 +1,695 @@
+local A = {
+    version = "1.2.0",
+    quests = {},
+    byID = {},
+    byTitle = {},
+    wantedByNPC = {},
+    npcQuests = {},
+    tooltipChecked = {},
+    scans = 0,
+    questStateRev = 0,
+}
+SirusQuestModern = A
+
+local flags = {
+    highlight = true,
+    icons = true,
+    showCount = true,
+    plateGlow = true,
+    worldGlow = true,
+    autoCompat = true,
+    forceOwnTracker = false,
+    tracker = true,
+    hideComplete = false,
+    map = true,
+    navigation = true,
+    locked = false,
+    animations = true,
+    autoSelect = true,
+    minimapButton = true,
+    minimapPins = true,
+    hookNativeTrackerNumbers = true,
+    questItemButton = true,
+    rewardHighlight = true,
+    questToasts = true,
+    autoNextSolo = true,
+    partyProgress = true,
+    chatWaypoints = true,
+    autoQuest = false,
+}
+
+local function clamp(value, default, low, high)
+    if type(value) ~= "number" or value ~= value then return default end
+    return math.max(low, math.min(value, high))
+end
+
+A.Clamp = clamp
+
+function A:ResetSettings()
+    SirusQuestModernDB = nil
+    self:LoadSettings()
+    if self.ApplyTheme then self:ApplyTheme() end
+    self:ApplyWorldGlowSettings()
+    self:RefreshViews()
+end
+
+function A:ApplyWorldGlowSettings()
+    if not self.db or not GetCVar or not SetCVar then return end
+    if self.db.worldGlow then
+        if GetCVar("ObjectSelectionCircle") == "0" then
+            pcall(SetCVar, "ObjectSelectionCircle", "2")
+        end
+        if GetCVar("ObjectSelectionCircleQuestBoss") ~= "1" then
+            pcall(SetCVar, "ObjectSelectionCircleQuestBoss", "1")
+        end
+        if GetCVar("OutlineQuality") == "0" then
+            pcall(SetCVar, "OutlineQuality", "1")
+        end
+        if GetCVar("OutlineQuestBoss") ~= "1" then
+            pcall(SetCVar, "OutlineQuestBoss", "1")
+        end
+        if GetCVar("OutlineMouseover") == "0" then
+            pcall(SetCVar, "OutlineMouseover", "1")
+        end
+    else
+        if GetCVar("ObjectSelectionCircleQuestBoss") == "1" then
+            pcall(SetCVar, "ObjectSelectionCircleQuestBoss", "0")
+        end
+        if GetCVar("OutlineQuestBoss") == "1" then
+            pcall(SetCVar, "OutlineQuestBoss", "0")
+        end
+    end
+end
+
+function A:LoadSettings()
+    local db = type(SirusQuestModernDB) == "table" and SirusQuestModernDB or {}
+    for key, value in pairs(flags) do
+        if type(db[key]) ~= "boolean" then db[key] = value end
+    end
+    db.scale = clamp(db.scale, 1, 0.7, 1.5)
+    db.alpha = clamp(db.alpha, 0.94, 0.35, 1)
+    db.mapAlpha = clamp(db.mapAlpha, 0.96, 0.40, 1)
+    db.iconSize = math.floor(clamp(db.iconSize, 16, 12, 28) + 0.5)
+    db.width = clamp(db.width, 304, 220, 460)
+    db.height = clamp(db.height, 360, 160, 660)
+    db.x = clamp(db.x, 32, -4000, 4000)
+    db.y = clamp(db.y, -210, -4000, 4000)
+    db.navX = clamp(db.navX, 0, -4000, 4000)
+    db.navY = clamp(db.navY, -68, -4000, 4000)
+    db.minimapAngle = clamp(db.minimapAngle, 225, 0, 360)
+    if db.theme ~= "retail" and db.theme ~= "midnight" and db.theme ~= "classic" then
+        db.theme = "retail"
+    end
+    if type(db.color) ~= "table" then db.color = {} end
+    for i, value in ipairs({ 0.19, 0.90, 0.37 }) do
+        db.color[i] = clamp(db.color[i], value, 0, 1)
+    end
+    if type(db.filters) ~= "table" then db.filters = {} end
+    for _, kind in ipairs({ "mob", "npc", "object", "area" }) do
+        if type(db.filters[kind]) ~= "boolean" then db.filters[kind] = true end
+    end
+    if type(db.collapsed) ~= "table" then db.collapsed = {} end
+    if type(db.learnedNPCs) ~= "table" then db.learnedNPCs = {} end
+    if type(db.learnedSpawns) ~= "table" then db.learnedSpawns = {} end
+    if type(db.learnedObjects) ~= "table" then db.learnedObjects = {} end
+    if type(db.savedWatches) ~= "table" then db.savedWatches = {} end
+    if type(db.manualUnwatch) ~= "table" then db.manualUnwatch = {} end
+    if type(db.soloQuest) ~= "number" or db.soloQuest <= 0 then db.soloQuest = nil end
+    self.db, SirusQuestModernDB = db, db
+end
+
+local function isAddonActive(name)
+    if not IsAddOnLoaded then return false end
+    local ok, loaded = pcall(IsAddOnLoaded, name)
+    return ok and (loaded == 1 or loaded == true) or false
+end
+
+local function frameVisible(frame)
+    return frame and type(frame.IsVisible) == "function" and frame:IsVisible() and true or false
+end
+
+-- Detects installed/visible third-party addons and native Sirus UI components so SQM never overlaps
+-- existing UI and only injects missing quest effects.
+function A:GetCompatState()
+    local auto = not self.db or self.db.autoCompat ~= false
+    local narci = isAddonActive("NarciUI") or type(_G.NarcissusSirusDB) == "table"
+    local questie = isAddonActive("Questie") or isAddonActive("Questie-335") or isAddonActive("Questie-Sirus") or type(_G.Questie) == "table"
+    local pfquest = isAddonActive("pfQuest") or isAddonActive("pfQuest-sirus") or type(_G.pfDB) == "table"
+    local elvui = isAddonActive("ElvUI") or type(_G.ElvUI) == "table"
+    local tomtom = isAddonActive("TomTom") or type(_G.TomTom) == "table"
+    local carbonite = isAddonActive("Carbonite") or type(_G.Nx) == "table"
+    local mapster = isAddonActive("Mapster")
+    local pawn = isAddonActive("Pawn") or type(_G.PawnGetItemData) == "function"
+
+    local nativeTrackerShowingQuests = false
+    if frameVisible(_G.ObjectiveTrackerFrame) then
+        local collapsed = _G.ObjectiveTrackerFrame.IsCollapsed and _G.ObjectiveTrackerFrame:IsCollapsed()
+        if not collapsed then
+            if type(GetNumQuestWatches) == "function" then
+                local nw = tonumber(GetNumQuestWatches()) or 0
+                local visEmpty = type(_G.VISIBLE_WATCHES) == "table" and #_G.VISIBLE_WATCHES == 0
+                local hasLogQuests = self.quests and #self.quests > 0
+                -- Only treat ObjectiveTrackerFrame as replacing our tracker when it actually displays active quests
+                -- (or when the player truly has 0 quests in the log).
+                nativeTrackerShowingQuests = (nw > 0 and not visEmpty) or not hasLogQuests
+            else
+                nativeTrackerShowingQuests = true
+            end
+        end
+    elseif frameVisible(_G.WatchFrame) then
+        local nw = type(GetNumQuestWatches) == "function" and (tonumber(GetNumQuestWatches()) or 0) or 1
+        nativeTrackerShowingQuests = nw > 0 or not (self.quests and #self.quests > 0)
+    end
+
+    local extTracker = frameVisible(_G.Questie_BaseFrame)
+        or frameVisible(_G.MonkeyQuestFrame)
+        or frameVisible(_G.KalielsTrackerFrame)
+        or (carbonite and frameVisible(_G.NxQuest))
+        or nativeTrackerShowingQuests
+
+    local questiePlateIcons = questie and type(_G.Questie) == "table"
+        and _G.Questie.db and _G.Questie.db.profile and _G.Questie.db.profile.nameplateEnabled == true
+
+    local questieMapPins = (questie and type(_G.Questie) == "table"
+        and _G.Questie.db and _G.Questie.db.profile and _G.Questie.db.profile.enableObjectives ~= false)
+        or (pfquest and type(_G.pfQuest_config) == "table" and _G.pfQuest_config["minimapnodes"] ~= "0")
+
+    local squareMinimap = (type(_G.GetMinimapShape) == "function" and _G.GetMinimapShape() == "SQUARE")
+        or (narci and type(_G.NarcissusSirusDB) == "table"
+            and type(_G.NarcissusSirusDB.minimap) == "table"
+            and _G.NarcissusSirusDB.minimap.enabled ~= false
+            and _G.NarcissusSirusDB.minimap.square ~= false)
+        or (elvui and _G.Minimap and _G.Minimap.backdrop ~= nil)
+
+    local narciBanners = narci and type(_G.NarcissusSirusDB) == "table"
+        and type(_G.NarcissusSirusDB.quests) == "table"
+        and _G.NarcissusSirusDB.quests.banners == true
+        and _G.NarcissusSirusDB.quests.ownBanners == true
+
+    local extArrow = frameVisible(_G.TomTomCrazyArrow)
+
+    local detected = {}
+    if narci then detected[#detected + 1] = "NarciUI" end
+    if questie then detected[#detected + 1] = "Questie" end
+    if pfquest then detected[#detected + 1] = "pfQuest" end
+    if elvui then detected[#detected + 1] = "ElvUI" end
+    if tomtom then detected[#detected + 1] = "TomTom" end
+    if carbonite then detected[#detected + 1] = "Carbonite" end
+    if mapster then detected[#detected + 1] = "Mapster" end
+    if pawn then detected[#detected + 1] = "Pawn" end
+
+    return {
+        auto = auto,
+        narci = narci,
+        questie = questie,
+        pfquest = pfquest,
+        elvui = elvui,
+        tomtom = tomtom,
+        pawn = pawn,
+        squareMinimap = squareMinimap,
+        suppressOwnTracker = auto and not (self.db and self.db.forceOwnTracker) and extTracker,
+        hideNativeTracker = self.db and self.db.tracker and self.db.forceOwnTracker and true or false,
+        skipPlateIcons = auto and questiePlateIcons,
+        skipGenericMapPins = auto and questieMapPins,
+        skipToasts = auto and narciBanners,
+        skipArrow = auto and extArrow and not self.customWaypoint,
+        detectedList = #detected > 0 and table.concat(detected, ", ") or "нет сторонних (чистый клиент)",
+    }
+end
+
+local function refreshNativeTracker()
+    if QuestObjectiveTracker and type(QuestObjectiveTracker.MarkDirty) == "function" then
+        pcall(QuestObjectiveTracker.MarkDirty, QuestObjectiveTracker)
+    end
+    if type(WatchFrame_Update) == "function" then
+        pcall(WatchFrame_Update)
+    end
+    if QuestLogFrame and QuestLogFrame.IsShown and QuestLogFrame:IsShown() and type(QuestLog_Update) == "function" then
+        pcall(QuestLog_Update)
+    end
+end
+
+local function liveLogIndex(quest)
+    if not quest then return nil end
+    local idx = (A.GetQuestLogIndex and A:GetQuestLogIndex(quest.id)) or quest.logIndex
+    if idx and idx > 0 then quest.logIndex = idx end
+    return idx
+end
+
+function A:EnsureQuestsWatched()
+    if not self.db or self._updatingWatches or self.db.soloQuest then return end
+    if not (IsQuestWatched and AddQuestWatch) then return end
+    self._updatingWatches = true
+    if SetCVar and GetCVar then
+        if GetCVar("questPOI") == "0" then pcall(SetCVar, "questPOI", "1") end
+        if GetCVar("autoQuestWatch") == "0" then pcall(SetCVar, "autoQuestWatch", "1") end
+    end
+    local maxWatches = tonumber(_G.MAX_WATCHABLE_QUESTS) or 25
+    local curWatches = GetNumQuestWatches and (tonumber(GetNumQuestWatches()) or 0) or 0
+    local changed = false
+    local manual = self.db.manualUnwatch or {}
+    for _, q in ipairs(self.quests or {}) do
+        if curWatches >= maxWatches then break end
+        if not q.failed and not manual[q.id] then
+            local idx = liveLogIndex(q)
+            if idx and idx > 0 and not IsQuestWatched(idx) then
+                local ok = pcall(AddQuestWatch, idx)
+                if ok then
+                    curWatches = curWatches + 1
+                    changed = true
+                end
+            end
+        end
+    end
+    if changed then
+        refreshNativeTracker()
+    end
+    self._updatingWatches = false
+end
+
+function A:ApplyMinimapWatchState()
+    if not self.db or self._updatingWatches then return end
+    if not (IsQuestWatched and AddQuestWatch and RemoveQuestWatch) then return end
+    local solo = self.db.soloQuest
+    if not solo or not self.byID[solo] then return end
+    self._updatingWatches = true
+    if SetCVar and GetCVar and GetCVar("questPOI") == "0" then
+        pcall(SetCVar, "questPOI", "1")
+    end
+    for _, q in ipairs(self.quests) do
+        local idx = liveLogIndex(q)
+        if idx and idx > 0 then
+            local watched = IsQuestWatched(idx)
+            if q.id == solo then
+                if not watched then pcall(AddQuestWatch, idx) end
+            elseif watched then
+                pcall(RemoveQuestWatch, idx)
+            end
+        end
+    end
+    refreshNativeTracker()
+    self._updatingWatches = false
+end
+
+function A:ClearSoloMinimap(silent)
+    if not self.db or not self.db.soloQuest then return end
+    self.db.soloQuest = nil
+    if IsQuestWatched and AddQuestWatch then
+        self._updatingWatches = true
+        local restored = 0
+        for qid in pairs(self.db.savedWatches or {}) do
+            local q = self.byID[qid]
+            local idx = liveLogIndex(q)
+            if idx and idx > 0 then
+                if not IsQuestWatched(idx) then pcall(AddQuestWatch, idx) end
+                restored = restored + 1
+            end
+        end
+        if restored == 0 then
+            local manual = self.db.manualUnwatch or {}
+            for _, q in ipairs(self.quests) do
+                local idx = liveLogIndex(q)
+                if idx and idx > 0 and not manual[q.id] and not IsQuestWatched(idx) then
+                    pcall(AddQuestWatch, idx)
+                end
+            end
+        end
+        self.db.savedWatches = {}
+        refreshNativeTracker()
+        self._updatingWatches = false
+    end
+    if not silent then self:RefreshViews() end
+end
+
+function A:ToggleSoloMinimap(questID)
+    if not self.db or not questID then return end
+    if not self.byID[questID] and self.ScanQuests then self:ScanQuests() end
+    if not self.byID[questID] then return end
+    if self.db.soloQuest == questID then
+        self:ClearSoloMinimap(false)
+        return
+    end
+    if not self.db.soloQuest then
+        local saved = {}
+        local count = 0
+        if IsQuestWatched then
+            for _, q in ipairs(self.quests) do
+                local idx = liveLogIndex(q)
+                if idx and IsQuestWatched(idx) then
+                    saved[q.id] = true
+                    count = count + 1
+                end
+            end
+        end
+        if count == 0 then
+            for _, q in ipairs(self.quests) do saved[q.id] = true end
+        end
+        self.db.savedWatches = saved
+    end
+    self.db.soloQuest = questID
+    self.selected = questID
+    self:ApplyMinimapWatchState()
+    self:RefreshViews()
+end
+
+function A:RefreshViews()
+    if self.InstallUniversalBridges then self:InstallUniversalBridges() end
+    if self.RefreshTracker then self:RefreshTracker() end
+    if self.RefreshPlates then self:RefreshPlates() end
+    if self.RefreshMap then self:RefreshMap() end
+    if self.RefreshMinimapPins then self:RefreshMinimapPins() end
+    if self.RefreshNavigation then self:RefreshNavigation() end
+    if self.RefreshMinimapButton then self:RefreshMinimapButton() end
+end
+
+function A:SelectQuest(id)
+    if id and not self.byID[id] and self.ScanQuests then
+        self:ScanQuests()
+    end
+    if id and not self.byID[id] then return end
+    if self.selected == id then return end
+    self.selected = id
+    self:RefreshViews()
+end
+
+local prevSnap = {}
+
+function A:PerformScan()
+    local hadPriorScan = self.scans > 0
+    if hadPriorScan then
+        for k in pairs(prevSnap) do prevSnap[k] = nil end
+        for _, q in ipairs(self.quests) do
+            local doneMap = {}
+            for j, obj in ipairs(q.objectives) do
+                doneMap[j] = obj.done and true or false
+            end
+            prevSnap[q.id] = { complete = q.complete, zone = q.zone, doneMap = doneMap }
+        end
+    end
+
+    if self.ScanQuests then self:ScanQuests() end
+    self.scans = self.scans + 1
+
+    if hadPriorScan and self.db and self.db.questToasts and self.ShowQuestToast then
+        for _, q in ipairs(self.quests) do
+            local prev = prevSnap[q.id]
+            if prev and not q.failed then
+                if q.complete and not prev.complete then
+                    self:ShowQuestToast(q.title, "Задание выполнено - готово к сдаче!", true, q.id)
+                    break
+                else
+                    local notified = false
+                    for j, obj in ipairs(q.objectives) do
+                        if obj.done and not prev.doneMap[j] then
+                            self:ShowQuestToast(q.title, obj.text or "Цель выполнена", false, q.id)
+                            notified = true
+                            break
+                        end
+                    end
+                    if notified then break end
+                end
+            end
+        end
+    end
+
+    if self.db and self.db.soloQuest then
+        local soloID = self.db.soloQuest
+        if not self.byID[soloID] then
+            local prevZone = prevSnap[soloID] and prevSnap[soloID].zone
+            local nextQuest = nil
+            if self.db.autoNextSolo and prevZone then
+                for _, q in ipairs(self.quests) do
+                    if not q.complete and not q.failed and q.zone == prevZone then
+                        nextQuest = q
+                        break
+                    end
+                end
+            end
+            if nextQuest then
+                self.db.soloQuest = nextQuest.id
+                self.selected = nextQuest.id
+                self:ApplyMinimapWatchState()
+                if self.db.questToasts and self.ShowQuestToast then
+                    self:ShowQuestToast(nextQuest.title, "Автопереход фокуса миникарты", false, nextQuest.id)
+                end
+            else
+                self:ClearSoloMinimap(true)
+            end
+        else
+            self.selected = soloID
+            self:ApplyMinimapWatchState()
+        end
+    else
+        self:EnsureQuestsWatched()
+    end
+    if self.selected and not self.byID[self.selected] then
+        self.selected = nil
+    end
+    if not self.selected and self.db and self.db.autoSelect and #self.quests > 0 then
+        for _, q in ipairs(self.quests) do
+            if not q.complete and not q.failed then
+                self.selected = q.id
+                break
+            end
+        end
+        if not self.selected then self.selected = self.quests[1].id end
+    end
+    self:RefreshViews()
+end
+
+local events = CreateFrame("Frame")
+local delay
+local function update(frame, elapsed)
+    delay = delay - elapsed
+    if delay > 0 then return end
+    frame:SetScript("OnUpdate", nil)
+    delay = nil
+    A:PerformScan()
+end
+
+function A:QueueScan()
+    if self.db and not delay then
+        delay = 0.10
+        events:SetScript("OnUpdate", update)
+    end
+end
+
+-- Self-terminating login warmup timer so delayed server QuestLog packets are always picked up
+local warmupFrame = CreateFrame("Frame")
+local warmupElapsed, warmupStage = 0, 0
+local function startWarmupScans()
+    warmupElapsed, warmupStage = 0, 1
+    warmupFrame:SetScript("OnUpdate", function(f, dt)
+        warmupElapsed = warmupElapsed + (dt or 0.05)
+        if warmupStage == 1 and warmupElapsed >= 0.65 then
+            warmupStage = 2
+            A:PerformScan()
+        elseif warmupStage == 2 and warmupElapsed >= 2.20 then
+            f:SetScript("OnUpdate", nil)
+            warmupStage = 0
+            A:PerformScan()
+        end
+    end)
+end
+
+local watchHooksInstalled = false
+local nativePOIHooked = false
+local poiDisplayHooked = false
+local trackerHeaderHooked = false
+local questLogHooked = false
+local worldMapSelectHooked = false
+
+local function resolveQuestIDFromLogIndex(questIndex)
+    if type(questIndex) ~= "number" or questIndex <= 0 or not GetQuestLogTitle then return nil end
+    local _, _, _, _, isHeader, _, _, _, qid = GetQuestLogTitle(questIndex)
+    if isHeader and isHeader ~= 0 then return nil end
+    qid = tonumber(qid)
+    if (not qid or qid <= 0) and GetQuestLink then
+        local link = GetQuestLink(questIndex)
+        if type(link) == "string" then qid = tonumber(link:match("Hquest:(%d+)")) end
+    end
+    return (qid and qid > 0) and qid or nil
+end
+
+local function bindTrackerPOIButton(btn)
+    if not btn or btn._sqmPOIBound or not btn.SetScript then return end
+    btn._sqmPOIBound = true
+    local prevClick = btn.GetScript and btn:GetScript("OnClick")
+    btn:SetScript("OnClick", function(self, mouseBtn)
+        local qid = self.questId or (self.GetParent and self:GetParent() and self:GetParent().questId)
+        if A.db and A.db.hookNativeTrackerNumbers and qid and qid > 0
+            and not (IsShiftKeyDown and IsShiftKeyDown()) and mouseBtn ~= "RightButton" then
+            if PlaySound then pcall(PlaySound, "igMainMenuOptionCheckBoxOn") end
+            A:ToggleSoloMinimap(qid)
+            return
+        end
+        if prevClick then return prevClick(self, mouseBtn) end
+        if type(_G.QuestObjectiveTrackerPOI_OnClick) == "function" then
+            return _G.QuestObjectiveTrackerPOI_OnClick(self, mouseBtn)
+        end
+    end)
+end
+
+local function hookNarciQuestLogRows()
+    local nFrame = _G.NarcissusSirus_QuestLog
+    if not nFrame then return end
+    if not nFrame._sqmShowHooked and nFrame.HookScript then
+        nFrame._sqmShowHooked = true
+        nFrame:HookScript("OnShow", function()
+            A:QueueScan()
+        end)
+    end
+    local listChild = nFrame.listChild
+    if listChild and listChild.GetChildren then
+        for _, child in ipairs({ listChild:GetChildren() }) do
+            if child and not child._sqmRowHooked and child.HookScript then
+                child._sqmRowHooked = true
+                child:HookScript("OnClick", function(row)
+                    if row and row.questID and row.questID > 0 then
+                        A:SelectQuest(row.questID)
+                    end
+                end)
+            end
+        end
+    end
+end
+
+function A:InstallUniversalBridges()
+    if not watchHooksInstalled and type(hooksecurefunc) == "function" then
+        watchHooksInstalled = true
+        if type(RemoveQuestWatch) == "function" then
+            hooksecurefunc("RemoveQuestWatch", function(questIndex)
+                if A._updatingWatches or not A.db then return end
+                local qid = resolveQuestIDFromLogIndex(questIndex)
+                if qid then
+                    A.db.manualUnwatch = A.db.manualUnwatch or {}
+                    A.db.manualUnwatch[qid] = true
+                end
+            end)
+        end
+        if type(AddQuestWatch) == "function" then
+            hooksecurefunc("AddQuestWatch", function(questIndex)
+                if A._updatingWatches or not A.db or not A.db.manualUnwatch then return end
+                local qid = resolveQuestIDFromLogIndex(questIndex)
+                if qid then A.db.manualUnwatch[qid] = nil end
+            end)
+        end
+    end
+
+    if not nativePOIHooked and type(QuestObjectiveTrackerPOI_OnClick) == "function" then
+        nativePOIHooked = true
+        local origClick = QuestObjectiveTrackerPOI_OnClick
+        QuestObjectiveTrackerPOI_OnClick = function(self, button)
+            if A.db and A.db.hookNativeTrackerNumbers and self and self.questId
+                and not (IsShiftKeyDown and IsShiftKeyDown()) and button ~= "RightButton" then
+                if PlaySound then pcall(PlaySound, "igMainMenuOptionCheckBoxOn") end
+                A:ToggleSoloMinimap(self.questId)
+                return
+            end
+            return origClick(self, button)
+        end
+    end
+
+    -- Also bind already-created POI buttons and future POI buttons from QuestPOI_DisplayButton
+    for _, parentName in ipairs({ "QuestObjectiveTrackerContentsFrame", "WatchFrameLines", "WorldMapQuestScrollChildFrame" }) do
+        for bType = 1, 4 do
+            for bIdx = 1, 25 do
+                local existing = _G["poi" .. parentName .. bType .. "_" .. bIdx]
+                if existing then bindTrackerPOIButton(existing) end
+            end
+        end
+    end
+    if not poiDisplayHooked and type(hooksecurefunc) == "function" and type(_G.QuestPOI_DisplayButton) == "function" then
+        poiDisplayHooked = true
+        hooksecurefunc("QuestPOI_DisplayButton", function(parentName, buttonType, buttonIndex)
+            if parentName == "QuestObjectiveTrackerContentsFrame"
+                or parentName == "WatchFrameLines"
+                or parentName == "WorldMapQuestScrollChildFrame" then
+                local btn = _G["poi" .. tostring(parentName) .. tostring(buttonType) .. "_" .. tostring(buttonIndex)]
+                if btn then bindTrackerPOIButton(btn) end
+            end
+        end)
+    end
+
+    -- Bridge Sirus native ObjectiveTrackerFrame block header clicks -> A:SelectQuest
+    if not trackerHeaderHooked and type(hooksecurefunc) == "function"
+        and type(_G.QuestObjectiveTracker) == "table"
+        and type(_G.QuestObjectiveTracker.OnBlockHeaderClick) == "function" then
+        trackerHeaderHooked = true
+        hooksecurefunc(_G.QuestObjectiveTracker, "OnBlockHeaderClick", function(_, block)
+            local qid = block and tonumber(block.id)
+            if (not qid or qid <= 0) and block and block.index and GetQuestIndexForWatch then
+                qid = resolveQuestIDFromLogIndex(GetQuestIndexForWatch(block.index))
+            end
+            if qid and qid > 0 then A:SelectQuest(qid) end
+        end)
+    end
+
+    -- Bridge stock QuestLogFrame selection -> A:SelectQuest
+    if not questLogHooked and type(hooksecurefunc) == "function" and type(_G.QuestLog_SetSelection) == "function" then
+        questLogHooked = true
+        hooksecurefunc("QuestLog_SetSelection", function(questIndex)
+            local qid = resolveQuestIDFromLogIndex(questIndex)
+            if qid then A:SelectQuest(qid) end
+        end)
+    end
+
+    -- Bridge stock/NarciUI/Mapster WorldMapFrame quest list & POI selection -> A:SelectQuest
+    if not worldMapSelectHooked and type(hooksecurefunc) == "function" and type(_G.WorldMapFrame_SelectQuestFrame) == "function" then
+        worldMapSelectHooked = true
+        hooksecurefunc("WorldMapFrame_SelectQuestFrame", function(questFrame)
+            local qid = questFrame and tonumber(questFrame.questId)
+            if qid and qid > 0 then A:SelectQuest(qid) end
+        end)
+    end
+
+    hookNarciQuestLogRows()
+end
+
+events:RegisterEvent("ADDON_LOADED")
+events:RegisterEvent("PLAYER_LOGIN")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:RegisterEvent("QUEST_ACCEPTED")
+events:RegisterEvent("QUEST_LOG_UPDATE")
+events:RegisterEvent("QUEST_WATCH_UPDATE")
+events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
+events:RegisterEvent("PLAYER_LEVEL_UP")
+events:RegisterEvent("PARTY_MEMBERS_CHANGED")
+events:RegisterEvent("QUEST_DETAIL")
+events:RegisterEvent("QUEST_PROGRESS")
+events:RegisterEvent("QUEST_COMPLETE")
+
+events:SetScript("OnEvent", function(_, event, arg)
+    if event == "ADDON_LOADED" then
+        if arg ~= "SirusQuestModern" then return end
+        A:LoadSettings()
+        if A.ApplyTheme then A:ApplyTheme() end
+        if A.InitSettingsPanel then A:InitSettingsPanel() end
+        if A.InitMinimapButton then A:InitMinimapButton() end
+        A:InstallUniversalBridges()
+    elseif event == "PLAYER_LOGIN" then
+        A:InstallUniversalBridges()
+        startWarmupScans()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        A:InstallUniversalBridges()
+        A:ApplyWorldGlowSettings()
+        startWarmupScans()
+    elseif event == "UNIT_QUEST_LOG_CHANGED" and arg ~= "player" then
+        return
+    elseif event == "QUEST_WATCH_UPDATE" and A._updatingWatches then
+        return
+    elseif event == "QUEST_DETAIL" or event == "QUEST_PROGRESS" or event == "QUEST_COMPLETE" then
+        if A.db and A.db.autoQuest and not (IsShiftKeyDown and IsShiftKeyDown()) then
+            if event == "QUEST_DETAIL" and AcceptQuest then
+                if not QuestGetAutoAccept or not QuestGetAutoAccept() then AcceptQuest() end
+            elseif event == "QUEST_PROGRESS" and IsQuestCompletable and CompleteQuest then
+                if IsQuestCompletable() then CompleteQuest() end
+            elseif event == "QUEST_COMPLETE" and GetNumQuestChoices and GetQuestReward then
+                local choices = GetNumQuestChoices() or 0
+                if choices <= 1 then GetQuestReward(choices == 1 and 1 or nil) end
+            end
+        end
+        return
+    end
+    A:QueueScan()
+end)

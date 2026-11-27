@@ -1,0 +1,12 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+    <Frame name="SirusQuestModernPanelTemplate" virtual="true">
+        <Backdrop bgFile="Interface\Buttons\WHITE8X8" edgeFile="Interface\Buttons\WHITE8X8">
+            <EdgeSize><AbsValue val="1"/></EdgeSize>
+        </Backdrop>
+    </Frame>
+    <Button name="SirusQuestModernButtonTemplate" virtual="true">
+        <Backdrop bgFile="Interface\Buttons\WHITE8X8" edgeFile="Interface\Buttons\WHITE8X8">
+            <EdgeSize><AbsValue val="1"/></EdgeSize>
+        </Backdrop>
+    </Button>
+</Ui>
