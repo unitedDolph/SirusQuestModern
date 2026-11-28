@@ -15,7 +15,7 @@
 Добавьте аддон по ссылке на репозиторий `https://github.com/unitedDolph/SirusQuestModern` или распакуйте релиз один раз — лаунчер автоматически подхватит обновления благодаря заголовку `## X-Sirus-Update`.
 
 ### Вариант 2 — вручную из архива
-1. Скачайте **`SirusQuestModern_v1.2.0.zip`** в разделе [Releases](https://github.com/unitedDolph/SirusQuestModern/releases/latest).
+1. Скачайте **`SirusQuestModern_v1.3.1.zip`** в разделе [Releases](https://github.com/unitedDolph/SirusQuestModern/releases/latest).
 2. Распакуйте папку `SirusQuestModern` в `World of Warcraft Sirus\Interface\AddOns\`.
 
 ## Команды в игре
