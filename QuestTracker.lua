@@ -1,6 +1,6 @@
 local A = SirusQuestModern
 local U = A.UI
-local panel, scroll, content, counter, soloBtn, nativeSoloBadge, grip, minimized, headerBg
+local panel, scroll, content, counter, soloBtn, nativeSoloBadge, grip, minimized, headerBg, divider
 local nativeTrackerSuppressed = false
 local rows, used = {}, 0
 local CHECK_ICON = "|TInterface\\Buttons\\UI-CheckBox-Check:13:13:0:-1|t "
@@ -253,7 +253,7 @@ local function makePanel()
     headerBg:SetAllPoints()
     headerBg:SetTexture(0.11, 0.09, 0.05, 0.45)
 
-    local divider = header:CreateTexture(nil, "ARTWORK")
+    divider = header:CreateTexture(nil, "ARTWORK")
     divider:SetHeight(1)
     divider:SetPoint("BOTTOMLEFT", 6, 0)
     divider:SetPoint("BOTTOMRIGHT", -6, 0)
@@ -397,9 +397,14 @@ function A:RefreshTracker()
     panel:SetSize(self.db.width, minimized and 36 or self.db.height)
     panel:Show()
     panel:SetAlpha(1)
-    local bg = U.GetTheme().bg
-    panel:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] * self.db.trackerWindowAlpha)
-    headerBg:SetAlpha(self.db.trackerWindowAlpha)
+    local theme = U.GetTheme()
+    local frameAlpha = self.db.trackerFrame and 1 or 0
+    local bg, border = theme.bg, theme.border
+    panel:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] * self.db.trackerWindowAlpha * frameAlpha)
+    panel:SetBackdropBorderColor(border[1], border[2], border[3], border[4] * frameAlpha)
+    panel.accentLine:SetAlpha(frameAlpha)
+    headerBg:SetAlpha(self.db.trackerWindowAlpha * frameAlpha)
+    divider:SetAlpha(frameAlpha)
     if grip then
         if self.db.locked or minimized then grip:Hide() else grip:Show() end
     end

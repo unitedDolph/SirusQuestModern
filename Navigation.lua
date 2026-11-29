@@ -136,6 +136,7 @@ local function update()
     end
 
     if A.EnsureLivePlayerZone then A:EnsureLivePlayerZone() end
+    if A.UpdatePlayerPosition then A:UpdatePlayerPosition() end
 
     local p = points[current]
     if not p then
@@ -146,6 +147,14 @@ local function update()
     end
     local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
     local mapID = GetCurrentMapAreaID and GetCurrentMapAreaID()
+    local hopLabel
+    if p.kind == "waypoint" and (mapID ~= p.map or floor ~= (p.floor or 0)) and A.GetNextRouteHop then
+        local hop = A:GetNextRouteHop()
+        if hop and hop.kind == "exit" and hop.map == mapID and (hop.floor or 0) == floor then
+            hopLabel = hop.label
+            p = hop
+        end
+    end
     if mapID ~= p.map or floor ~= (p.floor or 0) then
         local from = floor == 0 and A.ContinentMapBounds and A.ContinentMapBounds[mapID]
         local to = (p.floor or 0) == 0 and A.ContinentMapBounds and A.ContinentMapBounds[p.map]
@@ -199,12 +208,16 @@ local function update()
         arrowWidget:SetColor(0.32, 0.96, 0.56, 1)
         arrowWidget:SetAngle(0)
         status:SetTextColor(0.38, 0.94, 0.54)
-        status:SetText("Вы у цели задания!")
+        status:SetText(hopLabel and (hopLabel .. " — пройдите далее") or "Вы у цели задания!")
         return
     end
     if w then
         local yds = math.floor(dist + 0.5)
-        if p.kind == "waypoint" then
+        if hopLabel then
+            arrowWidget:SetColor(0.22, 0.94, 0.82, 1)
+            status:SetTextColor(0.50, 0.96, 0.88)
+            status:SetText(string.format("%s (%d ярд.)", hopLabel, yds))
+        elseif p.kind == "waypoint" then
             arrowWidget:SetColor(0.82, 0.56, 1.00, 1)
             status:SetTextColor(0.88, 0.74, 1.00)
         elseif yds < 35 then

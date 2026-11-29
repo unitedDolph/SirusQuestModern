@@ -22,6 +22,7 @@ local flags = {
     autoCompat = true,
     forceOwnTracker = false,
     tracker = true,
+    trackerFrame = true,
     hideComplete = false,
     navigation = true,
     locked = false,

@@ -133,6 +133,7 @@ local function ensureLivePlayerZone()
     if zoneResetNeeded then
         zoneResetNeeded = false
         pcall(SetMapToCurrentZone)
+        if A.UpdatePlayerPosition then A:UpdatePlayerPosition() end
         return
     end
     if GetPlayerMapPosition then
@@ -141,6 +142,7 @@ local function ensureLivePlayerZone()
             zoneResetNeeded = false
             pcall(SetMapToCurrentZone)
         end
+        if A.UpdatePlayerPosition then A:UpdatePlayerPosition() end
     end
 end
 
@@ -345,6 +347,158 @@ end
 
 local stockMapPins = {}
 local narciMapPins = {}
+local routeVisuals = {}
+
+local VIA_TITLES = {
+    road = "Точка перехода",
+    ship = "Корабль",
+    zeppelin = "Дирижабль",
+    tram = "Подземный поезд",
+    portal = "Портал",
+}
+
+local function hideRouteOverlay(prefix)
+    local vis = routeVisuals[prefix]
+    if not vis then return end
+    for i = 1, #vis.dots do vis.dots[i]:Hide() end
+    for i = 1, #vis.hops do vis.hops[i]:Hide() end
+end
+
+local function renderRouteOverlay(prefix, host, detail, coordScale, map, continent, w, h, project)
+    local route = A.customWaypoint and A.GetWaypointRoute and A:GetWaypointRoute()
+    if not route then
+        hideRouteOverlay(prefix)
+        return
+    end
+    local vis = routeVisuals[prefix]
+    if not vis then
+        vis = { dots = {}, hops = {} }
+        routeVisuals[prefix] = vis
+    end
+    local strata = prefix == "SirusQuestModernWorldMapPin" and "TOOLTIP"
+        or (host.GetFrameStrata and host:GetFrameStrata() or "FULLSCREEN")
+    local baseLevel = (host.GetFrameLevel and host:GetFrameLevel() or 10)
+
+    local dotIdx = 0
+    local function acquireDot()
+        dotIdx = dotIdx + 1
+        local d = vis.dots[dotIdx]
+        if d then return d end
+        d = CreateFrame("Frame", nil, host)
+        d:SetFrameStrata(strata)
+        d:SetFrameLevel(baseLevel + 11)
+        d:SetSize(6, 6)
+        d.bg = d:CreateTexture(nil, "BACKGROUND")
+        d.bg:SetAllPoints()
+        d.bg:SetTexture("Interface\\Buttons\\WHITE8X8")
+        d.bg:SetVertexColor(0.04, 0.06, 0.10, 0.85)
+        d.core = d:CreateTexture(nil, "ARTWORK")
+        d.core:SetPoint("TOPLEFT", 1, -1)
+        d.core:SetPoint("BOTTOMRIGHT", -1, 1)
+        d.core:SetTexture("Interface\\Buttons\\WHITE8X8")
+        vis.dots[dotIdx] = d
+        return d
+    end
+
+    for _, seg in ipairs(route.segments or {}) do
+        if not seg.crossZone or continent then
+            local ax, ay = project(seg.a)
+            local bx, by = project(seg.b)
+            if ax and bx then
+                local dx = (bx - ax) * w * coordScale
+                local dy = (by - ay) * h * coordScale
+                local pixDist = math.sqrt(dx * dx + dy * dy)
+                if pixDist >= 18 then
+                    local stepPx = 14
+                    local count = math.min(48, math.floor(pixDist / stepPx))
+                    local isTransport = seg.crossZone and seg.via ~= "road"
+                    for i = 1, count - 1 do
+                        local t = i / count
+                        local px = ax + (bx - ax) * t
+                        local py = ay + (by - ay) * t
+                        local d = acquireDot()
+                        if isTransport then
+                            d.core:SetVertexColor(1.00, 0.78, 0.25, 0.92)
+                        else
+                            d.core:SetVertexColor(0.22, 0.94, 0.82, 0.95)
+                        end
+                        d:ClearAllPoints()
+                        d:SetPoint("CENTER", detail, "TOPLEFT", px * w * coordScale, -py * h * coordScale)
+                        d:Show()
+                    end
+                end
+            end
+        end
+    end
+    for i = dotIdx + 1, #vis.dots do vis.dots[i]:Hide() end
+
+    local hopIdx = 0
+    local function acquireHop()
+        hopIdx = hopIdx + 1
+        local b = vis.hops[hopIdx]
+        if b then return b end
+        b = CreateFrame("Button", prefix .. "RouteHop" .. hopIdx, host)
+        b:SetFrameStrata(strata)
+        b:SetFrameLevel(baseLevel + 13)
+        b:SetSize(18, 18)
+        b.ring = b:CreateTexture(nil, "BACKGROUND")
+        b.ring:SetAllPoints()
+        b.ring:SetTexture("Interface\\Buttons\\WHITE8X8")
+        b.ring:SetVertexColor(0.04, 0.08, 0.14, 0.96)
+        b.core = b:CreateTexture(nil, "ARTWORK")
+        b.core:SetPoint("TOPLEFT", 2, -2)
+        b.core:SetPoint("BOTTOMRIGHT", -2, 2)
+        b.core:SetTexture("Interface\\Buttons\\WHITE8X8")
+        b.num = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        b.num:SetPoint("CENTER", 0, 0)
+        b:SetScript("OnClick", function(self)
+            if self.targetMap and SetMapByID then
+                SetMapByID(self.targetMap)
+                if A.RefreshMap then A:RefreshMap() end
+            end
+        end)
+        b:SetScript("OnEnter", function(self)
+            if not GameTooltip or not self.node then return end
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:ClearLines()
+            GameTooltip:SetText(VIA_TITLES[self.node.via] or "Точка перехода", 0.28, 0.94, 0.86)
+            if self.node.kind == "enter" then
+                GameTooltip:AddLine("Вход из: " .. (self.node.fromName or ""), 0.92, 0.95, 1.0, true)
+            else
+                GameTooltip:AddLine("Направление: " .. (self.node.toName or ""), 0.92, 0.95, 1.0, true)
+            end
+            GameTooltip:AddLine(string.format("%.1f, %.1f | ЛКМ: открыть локацию", self.node.x * 100, self.node.y * 100), 0.58, 0.88, 0.96)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+        vis.hops[hopIdx] = b
+        return b
+    end
+
+    for _, node in ipairs(route.nodes or {}) do
+        local showNode = node.kind == "exit" or (node.kind == "enter" and node.map == map and node.via ~= "road")
+        if showNode then
+            local hx, hy = project(node)
+            if hx then
+                local b = acquireHop()
+                b.node = node
+                b.targetMap = (node.kind == "enter") and node.fromMap or node.toMap
+                if node.via == "road" then
+                    b.core:SetVertexColor(0.16, 0.78, 0.72, 0.96)
+                else
+                    b.core:SetVertexColor(0.95, 0.68, 0.20, 0.96)
+                end
+                b.num:SetText(tostring(node.stepIndex or ">"))
+                b:ClearAllPoints()
+                b:SetPoint("CENTER", detail, "TOPLEFT", hx * w * coordScale, -hy * h * coordScale)
+                b:Show()
+            end
+        end
+    end
+    for i = hopIdx + 1, #vis.hops do vis.hops[i]:Hide() end
+end
 
 local function bindAltWaypointClick(clickTarget, coordFrame)
     if not clickTarget or clickTarget._sqmAltWayHooked or not clickTarget.HookScript then return end
@@ -375,6 +529,7 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
     local h = detail.GetHeight and detail:GetHeight() or 668
     if not map or map < 1 or w <= 0 or h <= 0 then
         for i = 1, #pool do pool[i]:Hide() end
+        hideRouteOverlay(prefix)
         return
     end
 
@@ -448,7 +603,7 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
                 else
                     GameTooltip:AddLine("Данные базы; доступность на Sirus не подтверждена", 0.68, 0.72, 0.80, true)
                 end
-                GameTooltip:AddLine(string.format("%.1f, %.1f | ЛКМ: стрелка-навигатор", self.point.x * 100, self.point.y * 100), 0.42, 0.94, 0.58)
+                GameTooltip:AddLine(string.format("%.1f, %.1f | ЛКМ: проложить маршрут и навигатор", self.point.x * 100, self.point.y * 100), 0.42, 0.94, 0.58)
                 GameTooltip:Show()
                 return
             end
@@ -476,14 +631,14 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
     local solo = A.db.soloQuest
     local questPoints = {}
     for _, q in ipairs(A.quests or {}) do
-        if q.id == A.selected or (solo and q.id == solo) or (not solo and not (A.db.hideComplete and q.complete)) then
+        if A.db.mapQuests ~= false and (q.id == A.selected or (solo and q.id == solo) or (not solo and not (A.db.hideComplete and q.complete))) then
             questPoints[q.id] = A:MapPoints(q.id)
         end
     end
 
     -- MapPoints also uses the probe, so prepare its results before drawing areas here.
     local probe, probedQuests = ensureProbeBlob(), {}
-    if probe then
+    if probe and A.db.mapQuests ~= false then
         for id, poi in pairs(native) do
             if poi.kind == "area" and poi.map == map and (poi.floor or 0) == floor
                 and (not solo or id == solo) then
@@ -539,7 +694,7 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
     if probe then
         for _, id in ipairs(probedQuests) do pcall(probe.DrawQuestBlob, probe, id, false) end
     end
-    if not solo and A.db.filters and A.db.filters.available ~= false and not compat.skipGenericMapPins and A.GetAvailableQuests then
+    if A.db.mapQuests ~= false and not solo and A.db.filters and A.db.filters.available ~= false and not compat.skipGenericMapPins and A.GetAvailableQuests then
         local available = {}
         for _, aq in ipairs(A:GetAvailableQuests(map, floor)) do available[#available + 1] = aq end
         if continent then
@@ -589,6 +744,7 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
         pin:Show()
     end
     for i = shown + 1, #pool do pool[i]:Hide() end
+    renderRouteOverlay(prefix, host, detail, coordScale, map, continent, w, h, project)
 end
 
 local stockSoloResetBtn
@@ -599,11 +755,11 @@ local function applyStockWorldMapSoloCanvasFilter()
         return
     end
     local solo = A.db and A.db.soloQuest
-    if solo and A.byID[solo] then
+    if (solo and A.byID[solo]) or A.db.mapQuests == false then
         -- Hide other quests' blobs & map-canvas POI pins ONLY on the map canvas (keeping right-side quest list 100% full!)
         if _G.WorldMapBlobFrame and _G.WorldMapBlobFrame.DrawQuestBlob then
             for _, q in ipairs(A.quests or {}) do
-                if q.id ~= solo then
+                if A.db.mapQuests == false or q.id ~= solo then
                     pcall(_G.WorldMapBlobFrame.DrawQuestBlob, _G.WorldMapBlobFrame, q.id, false)
                 end
             end
@@ -613,7 +769,7 @@ local function applyStockWorldMapSoloCanvasFilter()
                 local mapPoi = _G["poiWorldMapPOIFrame" .. bType .. "_" .. bIdx]
                 if mapPoi and mapPoi.IsShown and mapPoi:IsShown() then
                     local qid = tonumber(mapPoi.questId) or (mapPoi.quest and tonumber(mapPoi.quest.questId))
-                    if qid and qid ~= solo then
+                    if qid and (A.db.mapQuests == false or qid ~= solo) then
                         mapPoi:Hide()
                     end
                 end
@@ -622,9 +778,9 @@ local function applyStockWorldMapSoloCanvasFilter()
         local swapMapPoi = _G["poiWorldMapPOIFrame_Swap"]
         if swapMapPoi and swapMapPoi.IsShown and swapMapPoi:IsShown() then
             local sqid = tonumber(swapMapPoi.questId) or (swapMapPoi.quest and tonumber(swapMapPoi.quest.questId))
-            if sqid and sqid ~= solo then swapMapPoi:Hide() end
+            if sqid and (A.db.mapQuests == false or sqid ~= solo) then swapMapPoi:Hide() end
         end
-        if _G.WorldMapDetailFrame then
+        if solo and A.byID[solo] and _G.WorldMapDetailFrame then
             if not stockSoloResetBtn then
                 stockSoloResetBtn = U.Button(_G.WorldMapPOIFrame or _G.WorldMapDetailFrame, "Соло-режим: Показать все квесты", 210, function()
                     if A.ClearSoloMinimap then A:ClearSoloMinimap(false) end
@@ -635,10 +791,310 @@ local function applyStockWorldMapSoloCanvasFilter()
             stockSoloResetBtn:ClearAllPoints()
             stockSoloResetBtn:SetPoint("TOP", _G.WorldMapDetailFrame, "TOP", 0, -8)
             stockSoloResetBtn:Show()
+        elseif stockSoloResetBtn then
+            stockSoloResetBtn:Hide()
         end
     else
         if stockSoloResetBtn then stockSoloResetBtn:Hide() end
     end
+end
+
+local resourceTypes = {
+    { key = "mapQuests", label = "Задания", width = 75 },
+    { key = "mapHerbs", label = "Травы", width = 62, data = function() return A.ResourceHerbDB end, icon = "Interface\\Icons\\INV_Misc_Flower_02" },
+    { key = "mapOre", label = "Руда", width = 55, data = function() return A.ResourceMineDB end, icon = "Interface\\Icons\\INV_Ore_Copper_01" },
+    { key = "mapFish", label = "Рыба", width = 55, data = function() return A.ResourceFishDB end, icon = "Interface\\Icons\\INV_Misc_Fish_02" },
+    { key = "mapGas", label = "Газ", width = 48, data = function() return A.ResourceGasDB end, icon = "Interface\\Icons\\Spell_Nature_Cyclone" },
+    { key = "mapTreasure", label = "Сундуки", width = 70, data = function() return A.ResourceTreasureDB end, icon = "Interface\\Icons\\INV_Box_01" },
+}
+local resourceViews = {}
+
+-- GatherMate zone IDs mapped to the corresponding outdoor map areas.
+local resourceArea = {
+ [1]=17,[5]=12,[8]=202,[9]=30,[10]=41,[11]=282,[12]=142,[13]=43,[14]=36,
+ [15]=476,[16]=5,[17]=262,[19]=44,[21]=478,[22]=479,[25]=162,[27]=39,
+ [28]=24,[29]=20,[30]=31,[31]=33,[32]=28,[34]=183,[35]=22,[37]=27,
+ [38]=82,[39]=10,[40]=466,[42]=62,[43]=38,[44]=18,[45]=42,[46]=242,
+ [47]=474,[48]=21,[49]=182,[50]=37,[52]=23,[53]=16,[54]=40,[55]=35,
+ [56]=480,[58]=468,[59]=102,[61]=29,[63]=122,[64]=25,[67]=487,[68]=489,
+ [69]=491,[70]=492,[71]=493,[72]=494,[73]=496,[74]=497,[77]=511,[78]=502,[143]=542,
+}
+local searchState = { category = 2, page = 1 }
+
+-- Counts known spawn locations, not the number of nodes currently present in the world.
+function A:FindResourceZones(categoryIndex, continent, skill, selectedNode)
+    local category = resourceTypes[categoryIndex]
+    local db = category and category.data and category.data()
+    local continentBounds = self.ContinentMapBounds and self.ContinentMapBounds[continent]
+    if not db or not continentBounds or continentBounds[1] ~= continent then return {} end
+    local results = {}
+    for zone, nodes in pairs(db) do
+        local map = resourceArea[zone]
+        local bounds = map and self.ContinentMapBounds[map]
+        if bounds and bounds[1] == continent then
+            local count, sx, sy = 0, 0, 0
+            for packed, node in pairs(nodes) do
+                local required = self.ResourceSkill[node]
+                if (selectedNode and node == selectedNode) or (not selectedNode and required and required <= skill) then
+                    local x, y = math.floor(packed / 10000) / 10000, (packed % 10000) / 10000
+                    if x > 0 and x < 1 and y > 0 and y < 1 then
+                        count, sx, sy = count + 1, sx + x, sy + y
+                    end
+                end
+            end
+            if count > 0 then
+                local x, y = sx / count, sy / count
+                local worldX = bounds[2] + (bounds[3] - bounds[2]) * x
+                local worldY = bounds[4] + (bounds[5] - bounds[4]) * y
+                results[#results + 1] = { map = map, count = count,
+                    x = (worldX - continentBounds[2]) / (continentBounds[3] - continentBounds[2]),
+                    y = (worldY - continentBounds[4]) / (continentBounds[5] - continentBounds[4]) }
+            end
+        end
+    end
+    table.sort(results, function(a, b) if a.count == b.count then return a.map < b.map end return a.count > b.count end)
+    return results
+end
+
+local function resourceOptions(categoryIndex)
+    local seen, options = {}, {}
+    local category = resourceTypes[categoryIndex]
+    local db = category.data and category.data() or {}
+    for _, nodes in pairs(db) do
+        for _, node in pairs(nodes) do
+            if not seen[node] then
+                seen[node] = true
+                options[#options + 1] = { id = node, name = A.ResourceNames[node] or (category.label .. " " .. node) }
+            end
+        end
+    end
+    table.sort(options, function(a, b) return a.name < b.name end)
+    return options
+end
+
+local function createResourceSearch(view, host, detail)
+    local panel = U.Panel(nil, host)
+    panel:SetSize(300, 310)
+    panel:SetPoint("TOPLEFT", detail, "TOPLEFT", 8, -55)
+    panel:SetFrameStrata("TOOLTIP")
+    panel:SetFrameLevel((host.GetFrameLevel and host:GetFrameLevel() or 10) + 60)
+    panel:EnableMouse(true)
+    panel:Hide()
+    view.searchPanel = panel
+    local title = U.Text(panel, "GameFontNormal", "Поиск ресурсов на континенте")
+    title:SetPoint("TOPLEFT", 10, -10)
+    local categoryButton, selectedText, pageText
+    local rows = {}
+    local skill = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    skill:SetSize(55, 20)
+    skill:SetPoint("TOPLEFT", 104, -64)
+    skill:SetAutoFocus(false)
+    skill:SetNumeric(true)
+    skill:SetMaxLetters(3)
+    skill:SetText("1")
+    local skillLabel = U.Text(panel, "GameFontHighlightSmall", "Навык (1–450):")
+    skillLabel:SetPoint("TOPLEFT", 10, -68)
+    selectedText = U.Text(panel, "GameFontHighlightSmall", "")
+    selectedText:SetPoint("TOPLEFT", 10, -91)
+    selectedText:SetWidth(275)
+    local status = U.Text(panel, "GameFontHighlightSmall", "")
+    status:SetPoint("BOTTOMLEFT", 10, 12)
+    status:SetWidth(280)
+    status:SetJustifyH("LEFT")
+    local function refreshList()
+        local options = resourceOptions(searchState.category)
+        local maxPage = math.max(1, math.ceil(#options / 6))
+        searchState.page = math.max(1, math.min(searchState.page, maxPage))
+        categoryButton:SetText("Категория: " .. resourceTypes[searchState.category].label)
+        selectedText:SetText(searchState.node and ("Выбрано: " .. (A.ResourceNames[searchState.node] or searchState.node)) or "Выбрано: все доступные по навыку")
+        pageText:SetText(searchState.page .. " / " .. maxPage)
+        for i = 1, 6 do
+            local option = options[(searchState.page - 1) * 6 + i]
+            rows[i].node = option and option.id
+            if option then rows[i]:SetText(option.name); rows[i]:Show() else rows[i]:Hide() end
+        end
+    end
+    categoryButton = U.Button(panel, "", 150, function()
+        searchState.category = searchState.category % #resourceTypes + 1
+        if searchState.category == 1 then searchState.category = 2 end
+        searchState.node, searchState.page = nil, 1
+        refreshList()
+    end, 20)
+    categoryButton:SetPoint("TOPLEFT", 10, -35)
+    for i = 1, 6 do
+        local row = U.Button(panel, "", 280, function(self)
+            searchState.node = self.node
+            refreshList()
+        end, 18)
+        row:SetPoint("TOPLEFT", 10, -110 - (i - 1) * 19)
+        rows[i] = row
+    end
+    local prev = U.Button(panel, "<", 32, function() searchState.page = searchState.page - 1; refreshList() end, 19)
+    prev:SetPoint("TOPLEFT", 10, -226)
+    local nextPage = U.Button(panel, ">", 32, function() searchState.page = searchState.page + 1; refreshList() end, 19)
+    nextPage:SetPoint("TOPLEFT", 100, -226)
+    pageText = U.Text(panel, "GameFontHighlightSmall", "")
+    pageText:SetPoint("TOPLEFT", 51, -230)
+    local all = U.Button(panel, "По навыку", 95, function() searchState.node = nil; refreshList() end, 19)
+    all:SetPoint("TOPRIGHT", -10, -226)
+    local find = U.Button(panel, "Найти", 85, function()
+        local level = tonumber(skill:GetText())
+        if not searchState.node and (not level or level < 1 or level > 450) then
+            status:SetText("Укажите навык от 1 до 450."); return
+        end
+        if not searchState.node and searchState.category > 3 then
+            status:SetText("Для этой категории выберите конкретный ресурс."); return
+        end
+        searchState.query = { category = searchState.category, skill = level or 1, node = searchState.node }
+        skill:ClearFocus()
+        A:RefreshMap()
+    end, 20)
+    find:SetPoint("TOPLEFT", 10, -250)
+    local clear = U.Button(panel, "Сбросить", 85, function()
+        searchState.query = nil
+        status:SetText("")
+        A:RefreshMap()
+    end, 20)
+    clear:SetPoint("TOPLEFT", 104, -250)
+    view.searchStatus = status
+    refreshList()
+end
+
+local function updateResourceMap(host, detail, prefix)
+    local view = resourceViews[prefix]
+    if not view then
+        view = { buttons = {}, pins = {} }
+        resourceViews[prefix] = view
+        local offset = 8
+        for _, category in ipairs(resourceTypes) do
+            local button = U.Button(host, category.label, category.width, function()
+                local enabled = category.key == "mapQuests" and A.db[category.key] ~= false or A.db[category.key] == true
+                A.db[category.key] = not enabled
+                if category.key == "mapQuests" and WorldMapFrame_Update then pcall(WorldMapFrame_Update) end
+                A:RefreshMap()
+            end, 20)
+            button:SetFrameStrata("TOOLTIP")
+            button:SetFrameLevel((host.GetFrameLevel and host:GetFrameLevel() or 10) + 30)
+            button:SetPoint("TOPLEFT", detail, "TOPLEFT", offset, -30)
+            offset = offset + category.width + 3
+            view.buttons[#view.buttons + 1] = button
+        end
+        local search = U.Button(host, "Поиск ресурсов", 110, function()
+            if not view.searchPanel then createResourceSearch(view, host, detail) end
+            if view.searchOpen then view.searchPanel:Hide(); view.searchOpen = false
+            else view.searchPanel:Show(); view.searchOpen = true end
+        end, 20)
+        search:SetPoint("TOPLEFT", detail, "TOPLEFT", offset, -30)
+        search:SetFrameStrata("TOOLTIP")
+        search:SetFrameLevel((host.GetFrameLevel and host:GetFrameLevel() or 10) + 30)
+    end
+    for i, category in ipairs(resourceTypes) do
+        local enabled = category.key == "mapQuests" and A.db[category.key] ~= false or A.db[category.key] == true
+        view.buttons[i]:SetActive(enabled)
+        view.buttons[i]:Show()
+    end
+    local count = 0
+    local map = GetCurrentMapAreaID and GetCurrentMapAreaID()
+    local zone = GetMapInfo and A.ResourceZones[GetMapInfo()]
+    local w, h = detail:GetWidth(), detail:GetHeight()
+    if zone and map and floorNumber() == 0 and w and h and w > 0 and h > 0 then
+        for _, category in ipairs(resourceTypes) do
+            local db = category.data and category.data()
+            if db and A.db[category.key] == true and db[zone] then
+                for packed, node in pairs(db[zone]) do
+                    local x, y = math.floor(packed / 10000) / 10000, (packed % 10000) / 10000
+                    if x > 0 and x < 1 and y > 0 and y < 1 then
+                        count = count + 1
+                        local pin = view.pins[count]
+                        if not pin then
+                            pin = CreateFrame("Button", prefix .. "ResourcePin" .. count, host)
+                            pin:SetFrameStrata("TOOLTIP")
+                            pin:SetFrameLevel((host.GetFrameLevel and host:GetFrameLevel() or 10) + 14)
+                            pin:SetSize(12, 12)
+                            pin.icon = pin:CreateTexture(nil, "ARTWORK")
+                            pin.icon:SetAllPoints()
+                            pin:SetScript("OnEnter", function(self)
+                                if not GameTooltip then return end
+                                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                                GameTooltip:SetText(self.resourceName, 1, 0.85, 0.35)
+                                if self.resourceSkill then
+                                    GameTooltip:AddLine("Требуемый навык: " .. self.resourceSkill, 1, 1, 1)
+                                end
+                                GameTooltip:AddLine(string.format("%.1f, %.1f | ЛКМ: проложить маршрут", self.resourceX * 100, self.resourceY * 100), 0.65, 0.9, 1, true)
+                                GameTooltip:AddLine("База 3.3.5: расположение на Sirus может отличаться", 0.7, 0.7, 0.7, true)
+                                GameTooltip:Show()
+                            end)
+                            pin:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+                            pin:SetScript("OnClick", function(self)
+                                if A.SetCustomWaypoint then A:SetCustomWaypoint(self.map, 0, self.resourceX, self.resourceY, self.resourceName, true) end
+                            end)
+                            view.pins[count] = pin
+                        end
+                        pin.map, pin.resourceX, pin.resourceY = map, x, y
+                        pin.resourceName = A.ResourceNames[node] or category.label
+                        pin.resourceSkill = A.ResourceSkill[node]
+                        pin.icon:SetTexture(A.ResourceIcons[node] or category.icon)
+                        pin.icon:SetVertexColor(1, 1, 1)
+                        pin:ClearAllPoints()
+                        pin:SetPoint("CENTER", detail, "TOPLEFT", x * w, -y * h)
+                        pin:Show()
+                    end
+                end
+            end
+        end
+    end
+    for i = count + 1, #view.pins do view.pins[i]:Hide() end
+    view.searchPins = view.searchPins or {}
+    local query = searchState.query
+    local results = {}
+    if query and map then
+        query.results = query.results or {}
+        if not query.results[map] then
+            query.results[map] = A:FindResourceZones(query.category, map, query.skill, query.node)
+        end
+        results = query.results[map]
+    end
+    if view.searchStatus and query then
+        local bounds = A.ContinentMapBounds and A.ContinentMapBounds[map]
+        if not bounds or bounds[1] ~= map then
+            view.searchStatus:SetText("Откройте карту континента.")
+        elseif #results == 0 then
+            view.searchStatus:SetText("Подходящих точек на этом континенте нет.")
+        else
+            view.searchStatus:SetText("Локаций: " .. #results .. ". Число — известные точки базы.")
+        end
+    end
+    for i, result in ipairs(results) do
+        local pin = view.searchPins[i]
+        if not pin then
+            pin = CreateFrame("Button", prefix .. "ResourceSearchPin" .. i, host)
+            pin:SetSize(30, 22)
+            pin:SetFrameStrata("TOOLTIP")
+            pin:SetFrameLevel((host.GetFrameLevel and host:GetFrameLevel() or 10) + 20)
+            pin.icon = pin:CreateTexture(nil, "BACKGROUND")
+            pin.icon:SetAllPoints()
+            pin.icon:SetTexture("Interface\\Buttons\\WHITE8X8")
+            pin.text = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            pin.text:SetPoint("CENTER")
+            pin:SetScript("OnEnter", function(self)
+                if not GameTooltip then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText("Известных точек: " .. self.count, 1, 1, 1)
+                GameTooltip:AddLine("Чем больше число, тем больше точек в базе.", 0.8, 0.8, 0.8, true)
+                GameTooltip:AddLine("База 3.3.5: на Sirus расположение может отличаться.", 0.7, 0.7, 0.7, true)
+                GameTooltip:Show()
+            end)
+            pin:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+            view.searchPins[i] = pin
+        end
+        pin.icon:SetVertexColor(0.35, 0.27, 0.08, 0.9)
+        pin.text:SetText(result.count)
+        pin.count = result.count
+        pin:ClearAllPoints()
+        pin:SetPoint("CENTER", detail, "TOPLEFT", result.x * w, -result.y * h)
+        pin:Show()
+    end
+    for i = #results + 1, #view.searchPins do view.searchPins[i]:Hide() end
 end
 
 local function updateStockWorldMapPins()
@@ -662,8 +1118,10 @@ local function updateStockWorldMapPins()
         -- Match WorldMapFrame_DisplayQuestPOI scale factor when WorldMapPOIFrame (1.0) hosts pins over scaled WorldMapDetailFrame
         local dScale = (host ~= detail and detail.GetScale and detail:GetScale()) or 1
         populateOverlayPinPool(stockMapPins, "SirusQuestModernWorldMapPin", host, detail, dScale)
+        updateResourceMap(host, detail, "SirusQuestModernWorldMap")
     else
         for i = 1, #stockMapPins do stockMapPins[i]:Hide() end
+        hideRouteOverlay("SirusQuestModernWorldMapPin")
     end
 
     local narciCanvas = _G.NarcissusSirus_QuestMapCanvas
@@ -672,8 +1130,10 @@ local function updateStockWorldMapPins()
     end
     if A.db and narciMapCanvasVisible() and narciCanvas then
         populateOverlayPinPool(narciMapPins, "SirusQuestModernNarciMapPin", narciCanvas.overlayFrame or narciCanvas, narciCanvas, 1)
+        updateResourceMap(narciCanvas.overlayFrame or narciCanvas, narciCanvas, "SirusQuestModernNarciMap")
     else
         for i = 1, #narciMapPins do narciMapPins[i]:Hide() end
+        hideRouteOverlay("SirusQuestModernNarciMapPin")
     end
 end
 
@@ -847,6 +1307,22 @@ function A:RefreshMinimapPins()
             primary = true,
             clampToEdge = true,
         }
+        local hop = self.GetNextRouteHop and self:GetNextRouteHop()
+        if hop and hop.kind == "exit" and hop.map ~= self.customWaypoint.map then
+            minimapEntries[#minimapEntries + 1] = {
+                questID = self.selected,
+                point = {
+                    map = hop.map,
+                    floor = hop.floor or 0,
+                    x = hop.x,
+                    y = hop.y,
+                    kind = "waypoint",
+                    label = hop.label,
+                },
+                primary = true,
+                clampToEdge = true,
+            }
+        end
     end
     for _, q in ipairs(self.quests or {}) do
         if (solo and q.id == solo) or (not solo and not (self.db.hideComplete and q.complete)) then

@@ -229,6 +229,9 @@ local function populateLeftControls(parent, x, y, width)
     y = addToggle(parent, "Показывать панель трекера", x, y,
         function() return A.db.tracker end,
         function(v) A.db.tracker = v end, width)
+    y = addToggle(parent, "Показывать рамку и фон трекера", x, y,
+        function() return A.db.trackerFrame end,
+        function(v) A.db.trackerFrame = v end, width)
     y = addToggle(parent, "Скрывать готовые задания на карте", x, y,
         function() return A.db.hideComplete end,
         function(v) A.db.hideComplete = v end, width)
@@ -290,8 +293,15 @@ local function populateRightControls(parent, x, y, width)
     y = addToggle(parent, "Сохранять тексты заданий, NPC и книг", x, y,
         function() return A.db.recordTexts end,
         function(v) A.db.recordTexts = v end, width)
-    local texts = U.Button(parent, "Библиотека текстов", 200, function() A:OpenReadingJournal() end, 22)
+    local texts = U.Button(parent, "Библиотека текстов", 200, function()
+        if A.OpenReadingJournal then A:OpenReadingJournal() end
+    end, 22)
     texts:SetPoint("TOPLEFT", x, y)
+    y = y - 26
+    local professions = U.Button(parent, "Помощник профессий", 200, function()
+        if A.OpenProfessionGuide then A:OpenProfessionGuide() end
+    end, 22)
+    professions:SetPoint("TOPLEFT", x, y)
     y = y - 28
     y = addToggle(parent, "Фильтр карты: Квестовые мобы", x, y,
         function() return A.db.filters.mob end,
