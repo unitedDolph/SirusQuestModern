@@ -1,15 +1,9 @@
 local A = SirusQuestModern
 local U = A.UI
-local WIDTH, HEIGHT = 1002, 668
-local VIEW_W, VIEW_H = 842, 488
 local PIN_ICON_PATH = "Interface\\AddOns\\SirusQuestModern\\PinIcon"
 local AVAIL_ICON_PATH = "Interface\\GossipFrame\\AvailableQuestIcon"
-local view, scroll, canvas, blob, probeBlob, caption, note, zoomLabel, player, playerArrow
-local sideScroll, sideContent, sideSoloBtn, tabActiveBtn, tabAvailBtn, lvlFilterBtn
-local sideMode = "active"
-local tiles, pins, halos, sideRows, filterButtons, minimapPins, native = {}, {}, {}, {}, {}, {}, {}
-local zoom, drawn, drag, ownContext = 1
-local oldMap, oldFloor, oldContinent, lastMap, lastFloor, lastSelection
+local probeBlob, zoneResetNeeded
+local minimapPins, native = {}, {}
 local OUTDOOR_MINIMAP_RADIUS = { [0] = 116.67, [1] = 100.0, [2] = 83.33, [3] = 66.67, [4] = 50.0, [5] = 33.33 }
 local INDOOR_MINIMAP_RADIUS = { [0] = 150.0, [1] = 120.0, [2] = 90.0, [3] = 60.0, [4] = 40.0, [5] = 25.0 }
 local colors = {
@@ -33,24 +27,7 @@ local labels = {
 -- with an identical obsidian+gold+'!'+emerald-arc fallback before client restart indexes PinIcon.tga
 local function styleObjectAddonIcon(pin, sz, alpha)
     pin:SetSize(sz, sz)
-    -- Bright golden outer glow halo while static quest object has not yet been picked up
-    if A.db and A.db.worldGlow ~= false then
-        if not pin.objGlow then
-            pin.objGlow = pin:CreateTexture(nil, "BACKGROUND")
-            pin.objGlow:SetTexture("Interface\\WorldMap\\QuestPoiGlow")
-            if pin.objGlow.SetBlendMode then
-                pin.objGlow:SetBlendMode("ADD")
-            end
-        end
-        local glowSz = math.floor(sz * 1.9 + 0.5)
-        pin.objGlow:SetSize(glowSz, glowSz)
-        pin.objGlow:ClearAllPoints()
-        pin.objGlow:SetPoint("CENTER", pin, "CENTER", 0, 0)
-        pin.objGlow:SetVertexColor(1.00, 0.86, 0.24, 0.88 * (alpha or 1))
-        pin.objGlow:Show()
-    elseif pin.objGlow then
-        pin.objGlow:Hide()
-    end
+    if pin.objGlow then pin.objGlow:Hide() end
     if not pin.sqmIcon then
         pin.sqmIcon = pin:CreateTexture(nil, "OVERLAY")
         pin.sqmIcon:SetAllPoints()
@@ -122,17 +99,6 @@ function A:ValidMapPosition(x, y)
         x >= 0 and x <= 1 and y >= 0 and y <= 1 and (x ~= 0 or y ~= 0)
 end
 
-local function isKillObjectiveText(text)
-    if type(text) ~= "string" then return false end
-    local l = text:lower()
-    if l:find("slain", 1, true) or l:find("killed", 1, true) then return true end
-    if text:find("убит", 1, true) or text:find("Убит", 1, true)
-        or text:find("уничтож", 1, true) or text:find("Уничтож", 1, true) then
-        return true
-    end
-    return false
-end
-
 local function ensureProbeBlob()
     if probeBlob ~= nil then return probeBlob end
     if not CreateFrame then probeBlob = false return false end
@@ -151,151 +117,6 @@ local function ensureProbeBlob()
     return probeBlob
 end
 
--- Extracts static object / sub-objective locations inside a server QuestPOI area blob
--- using C++ QuestPOIFrame:UpdateMouseOverTooltip(nx, ny) + GetQuestPOILeaderBoard.
-local function extractBlobSubPoints(quest, map, floor)
-    if not quest or quest.complete or quest.failed or not map or map <= 0 then return {} end
-    quest.blobSubPoints = quest.blobSubPoints or {}
-    local doneMask = 0
-    for i, obj in ipairs(quest.objectives or {}) do
-        if obj.done then doneMask = doneMask + (2 ^ (i - 1)) end
-    end
-    local cacheKey = string.format("%d:%d:%d", map, floor or 0, doneMask)
-    if quest.blobSubPoints[cacheKey] then return quest.blobSubPoints[cacheKey] end
-
-    local results = {}
-    quest.blobSubPoints[cacheKey] = results
-
-    local probe = ensureProbeBlob()
-    if not probe then return results end
-
-    local okDraw = pcall(probe.DrawQuestBlob, probe, quest.id, true)
-    if not okDraw then return results end
-
-    local GRID = 32
-    local grid = {}
-    local hitAny = false
-
-    for gy = 1, GRID do
-        local ny = 0.02 + (gy - 0.5) / GRID * 0.96
-        for gx = 1, GRID do
-            local nx = 0.02 + (gx - 0.5) / GRID * 0.96
-            local okHit, logIdx, numTips = pcall(probe.UpdateMouseOverTooltip, probe, nx, ny)
-            if okHit and logIdx and numTips and numTips > 0 then
-                local poiTag = 1
-                local objLabel = nil
-                local objDone = false
-                if probe.GetTooltipIndex and GetQuestPOILeaderBoard then
-                    local poiIdx = probe:GetTooltipIndex(1)
-                    if poiIdx then
-                        poiTag = poiIdx
-                        local txt, _, fin = GetQuestPOILeaderBoard(poiIdx, logIdx)
-                        objLabel = txt
-                        objDone = (fin == 1 or fin == true)
-                    end
-                end
-                if not objDone then
-                    grid[(gy - 1) * GRID + gx] = { gx = gx, gy = gy, nx = nx, ny = ny, tag = poiTag, label = objLabel }
-                    hitAny = true
-                end
-            end
-        end
-    end
-
-    if not hitAny then
-        pcall(probe.DrawQuestBlob, probe, quest.id, false)
-        return results
-    end
-
-    -- 8-connected component flood fill per objective tag to separate distinct static spots inside the area
-    local visited = {}
-    local components = {}
-    for key, cell in pairs(grid) do
-        if not visited[key] then
-            visited[key] = true
-            local queue = { cell }
-            local qHead = 1
-            local sumX, sumY, count = 0, 0, 0
-            local minX, maxX, minY, maxY = 1, 0, 1, 0
-            local tag = cell.tag
-            while qHead <= #queue do
-                local cur = queue[qHead]
-                qHead = qHead + 1
-                sumX = sumX + cur.nx
-                sumY = sumY + cur.ny
-                count = count + 1
-                if cur.nx < minX then minX = cur.nx end
-                if cur.nx > maxX then maxX = cur.nx end
-                if cur.ny < minY then minY = cur.ny end
-                if cur.ny > maxY then maxY = cur.ny end
-                for dy = -1, 1 do
-                    for dx = -1, 1 do
-                        if dx ~= 0 or dy ~= 0 then
-                            local ngx, ngy = cur.gx + dx, cur.gy + dy
-                            if ngx >= 1 and ngx <= GRID and ngy >= 1 and ngy <= GRID then
-                                local nKey = (ngy - 1) * GRID + ngx
-                                local nCell = grid[nKey]
-                                if nCell and not visited[nKey] and nCell.tag == tag then
-                                    visited[nKey] = true
-                                    queue[#queue + 1] = nCell
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-            components[#components + 1] = {
-                cx = sumX / count,
-                cy = sumY / count,
-                spread = math.max(maxX - minX, maxY - minY),
-                label = cell.label,
-                tag = tag,
-            }
-        end
-    end
-
-    -- Local 5x5 refinement around each component centroid for pinpoint accuracy
-    local size = (floor == 0) and A.MapSizes and A.MapSizes[map]
-    for _, comp in ipairs(components) do
-        local rSumX, rSumY, rCount = 0, 0, 0
-        for ry = -2, 2 do
-            for rx = -2, 2 do
-                local tx = math.max(0.005, math.min(0.995, comp.cx + rx * 0.006))
-                local ty = math.max(0.005, math.min(0.995, comp.cy + ry * 0.006))
-                local okH, lIdx, nTips = pcall(probe.UpdateMouseOverTooltip, probe, tx, ty)
-                if okH and lIdx and nTips and nTips > 0 then
-                    rSumX = rSumX + tx
-                    rSumY = rSumY + ty
-                    rCount = rCount + 1
-                end
-            end
-        end
-        local fx = rCount > 0 and (rSumX / rCount) or comp.cx
-        local fy = rCount > 0 and (rSumY / rCount) or comp.cy
-        local textLabel = comp.label or (quest.objectives[comp.tag] and quest.objectives[comp.tag].text) or quest.title
-        local isObj = not isKillObjectiveText(textLabel)
-        -- Always pinpoint static/non-kill objects inside area blobs, even when the server area blob is huge
-        if isObj or #components > 1 or comp.spread <= 0.14 then
-            results[#results + 1] = {
-                map = map,
-                floor = floor or 0,
-                x = fx,
-                y = fy,
-                kind = isObj and "object" or "mob",
-                static = isObj,
-                label = textLabel,
-                widthYards = size and size[1],
-                heightYards = size and size[2],
-            }
-        end
-    end
-
-    pcall(probe.DrawQuestBlob, probe, quest.id, false)
-    return results
-end
-
-local zoneResetNeeded = true
-
 local function stockVisible()
     return WorldMapFrame and WorldMapFrame.IsVisible and WorldMapFrame:IsVisible() and true or false
 end
@@ -307,7 +128,7 @@ local function narciMapCanvasVisible()
 end
 
 local function ensureLivePlayerZone()
-    if stockVisible() or (view and view:IsShown()) or narciMapCanvasVisible() then return end
+    if stockVisible() or narciMapCanvasVisible() then return end
     if not SetMapToCurrentZone then return end
     if zoneResetNeeded then
         zoneResetNeeded = false
@@ -343,7 +164,7 @@ local function readNative()
     local numericIdx = 0
     for i = 1, count do
         local id, index = QuestPOIGetQuestIDByVisibleIndex(i)
-        if A.byID[id] and index and index > 0 then
+        if A.byID[id] then
             if not A.byID[id].complete then
                 numericIdx = numericIdx + 1
                 A.byID[id].poiNum = numericIdx
@@ -366,15 +187,34 @@ local function readNative()
             end
         end
     end
+    -- Completed quests are not always included in the visible-index list.
+    -- Ask the native map for their icon directly after refreshing its POIs.
+    for _, quest in ipairs(A.quests or {}) do
+        if quest.complete and not native[quest.id] then
+            local _, x, y = QuestPOIGetIconInfo(quest.id)
+            if A:ValidMapPosition(x, y) then
+                native[quest.id] = { map = map, floor = floor, x = x, y = y,
+                    kind = "npc", label = "Сдача задания", poi = true }
+            end
+        end
+    end
+    -- Keep the zone coordinates when the client stops reporting them on the continent map.
+    local bounds = A.ContinentMapBounds and A.ContinentMapBounds[map]
+    if not bounds or bounds[1] ~= map then
+        for id, point in pairs(native) do
+            A.byID[id].remotePOI = point
+        end
+    end
 end
 
 local function isSpotAlreadyLooted(questID, pt)
-    if not pt or pt.kind ~= "object" then return false end
+    if not pt or (pt.kind ~= "object" and pt.kind ~= "mob") then return false end
     local spots = A.lootedObjectSpots and A.lootedObjectSpots[questID]
     if not spots then return false end
     for _, s in ipairs(spots) do
         if s.map == pt.map and (s.floor or 0) == (pt.floor or 0)
-            and math.abs(s.x - pt.x) <= 0.016 and math.abs(s.y - pt.y) <= 0.016 then
+            and s.kind == pt.kind and s.objIndex == pt.objIndex
+            and math.abs(s.x - pt.x) < 0.00001 and math.abs(s.y - pt.y) < 0.00001 then
             return true
         end
     end
@@ -389,41 +229,22 @@ function A:MapPoints(id)
     local nat = native[id]
     for _, p in ipairs(self:GetPoints(id) or {}) do
         if type(p.map) == "number" and p.map > 0 and colors[p.kind] and
-                self:ValidMapPosition(p.x, p.y) and not isSpotAlreadyLooted(id, p) then
-            points[#points + 1] = p
+                self:ValidMapPosition(p.x, p.y) then
             if nat and p.map == nat.map and (p.floor or 0) == (nat.floor or 0) then
                 hasExactOnNativeMap = true
             end
-        end
-    end
-    if nat and nat.kind == "area" and not quest.complete then
-        local subPts = extractBlobSubPoints(quest, nat.map, nat.floor or 0)
-        for _, sp in ipairs(subPts) do
-            if not isSpotAlreadyLooted(id, sp) then
-                local dup = false
-                for _, ep in ipairs(points) do
-                    if ep.map == sp.map and (ep.floor or 0) == (sp.floor or 0)
-                        and math.abs(ep.x - sp.x) < 0.015 and math.abs(ep.y - sp.y) < 0.015 then
-                        dup = true
-                        break
-                    end
-                end
-                if not dup then
-                    points[#points + 1] = sp
-                    hasExactOnNativeMap = true
-                end
-            end
+            if quest.complete or not isSpotAlreadyLooted(id, p) then points[#points + 1] = p end
         end
     end
     if nat then
         nat.isFallbackArea = (nat.kind == "area" and hasExactOnNativeMap) or false
         points[#points + 1] = nat
-    elseif #points == 0 then
+    else
         -- Fallback for quests whose POI is in another zone or wasn't read yet
-        if quest.remotePOI == nil then
-            quest.remotePOI = false
-            if not stockVisible() and not (view and view:IsShown())
+        if #points == 0 and quest.remotePOI == nil then
+            if not stockVisible() and not narciMapCanvasVisible()
                 and GetQuestWorldMapAreaID and SetMapByID and QuestMapUpdateAllQuests and QuestPOIUpdateIcons and QuestPOIGetIconInfo then
+                quest.remotePOI = false
                 local qMap, qFloor = GetQuestWorldMapAreaID(id)
                 if qMap and qMap > 0 then
                     local prevMap = GetCurrentMapAreaID and GetCurrentMapAreaID()
@@ -433,7 +254,7 @@ function A:MapPoints(id)
                     pcall(QuestMapUpdateAllQuests)
                     pcall(QuestPOIUpdateIcons)
                     local _, rx, ry = QuestPOIGetIconInfo(id)
-                    local realAreaID = GetCurrentMapAreaID and GetCurrentMapAreaID() or (qMap + 1)
+                    local realAreaID = GetCurrentMapAreaID and GetCurrentMapAreaID() or qMap
                     if self:ValidMapPosition(rx, ry) then
                         local rSize = (not qFloor or qFloor == 0) and self.MapSizes and self.MapSizes[realAreaID]
                         quest.remotePOI = {
@@ -449,7 +270,7 @@ function A:MapPoints(id)
                         }
                     end
                     if prevMap and prevMap > 0 then
-                        pcall(SetMapByID, prevMap - 1)
+                        pcall(SetMapByID, prevMap)
                         if prevFloor and prevFloor > 0 and SetDungeonMapLevel then pcall(SetDungeonMapLevel, prevFloor) end
                     elseif SetMapToCurrentZone then
                         pcall(SetMapToCurrentZone)
@@ -464,761 +285,61 @@ function A:MapPoints(id)
     return points
 end
 
-local function at(region, x, y)
-    region:ClearAllPoints()
-    region:SetPoint("CENTER", canvas, "TOPLEFT", x * canvas:GetWidth(), -y * canvas:GetHeight())
+local function numberPin(pin, quest, kind, size)
+    clearCustomPinArt(pin)
+    if pin.mark then pin.mark:Hide() end
+    if pin.icon then pin.icon:Hide() end
+    if pin.availTex then pin.availTex:Hide() end
+    if pin.ring then pin.ring:Hide() end
+    if pin.core then pin.core:Hide() end
+    if pin.GetNormalTexture and pin:GetNormalTexture() then pin:GetNormalTexture():SetAlpha(0) end
+    if not pin.numberBg then
+        pin.numberBg = pin:CreateTexture(nil, "ARTWORK")
+        pin.numberBg:SetAllPoints()
+        pin.numberBg:SetTexture("Interface\\AddOns\\SirusQuestModern\\NumberPin")
+        pin.number = pin:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        pin.number:SetPoint("CENTER", 0, 0)
+        pin.number:SetTextColor(1, 1, 1)
+    end
+    pin.numberBg:SetVertexColor(1, 0.86, 0.48, 1)
+    pin.number:SetText(kind == "waypoint" and "+" or (quest and tostring(quest.poiNum or quest.num or "?") or "?"))
+    pin:SetSize(size, size)
+    pin.numberBg:Show()
+    pin.number:Show()
 end
 
-local function texSize(size)
-    local n = 16
-    while n < size do n = n * 2 end
-    return n
-end
-
-local function terrain()
-    local file = GetMapInfo()
-    if not file then file = GetCurrentMapContinent() == WORLDMAP_COSMIC_ID and "Cosmic" or "World" end
-    local floor = floorNumber()
-    if DungeonUsesTerrainMap and DungeonUsesTerrainMap() then floor = floor - 1 end
-    local base = "Interface\\WorldMap\\" .. file .. "\\" .. file
-    if floor > 0 then base = base .. floor .. "_" end
-    local n, scale = 0, canvas:GetWidth() / WIDTH
-    local function tile(path, x, y, w, h, sourceW, sourceH, layer)
-        if x >= WIDTH or y >= HEIGHT then return end
-        w, h = math.min(w, WIDTH - x), math.min(h, HEIGHT - y)
-        n = n + 1
-        local t = tiles[n]
-        if not t then t = canvas:CreateTexture(nil, layer) tiles[n] = t end
-        t:SetDrawLayer(layer)
-        t:SetTexture(path)
-        t:SetTexCoord(0, w / sourceW, 0, h / sourceH)
-        t:SetSize(w * scale, h * scale)
-        t:ClearAllPoints()
-        t:SetPoint("TOPLEFT", x * scale, -y * scale)
-        t:Show()
-    end
-    for i = 0, 11 do
-        tile(base .. (i + 1), (i % 4) * 256, math.floor(i / 4) * 256,
-            256, 256, 256, 256, "BACKGROUND")
-    end
-    for i = 1, (GetNumMapOverlays and GetNumMapOverlays() or 0) do
-        local path, width, height, x, y = GetMapOverlayInfo(i)
-        if path and path ~= "" and width and height and x and y then
-            local wide = math.ceil(width / 256)
-            for row = 0, math.ceil(height / 256) - 1 do
-                for col = 0, wide - 1 do
-                    local w, h = math.min(256, width - col * 256), math.min(256, height - row * 256)
-                    tile(path .. (1 + row * wide + col), x + col * 256, y + row * 256,
-                        w, h, texSize(w), texSize(h), "ARTWORK")
-                end
-            end
-        end
-    end
-    for i = n + 1, #tiles do tiles[i]:Hide() end
-end
-
-local function getHalo(index)
-    local h = halos[index]
-    if not h then
-        h = canvas:CreateTexture(nil, "BORDER")
-        h:SetTexture("Interface\\Buttons\\WHITE8X8")
-        halos[index] = h
-    end
-    return h
-end
-
-local function newPin()
-    local p = CreateFrame("Button", nil, canvas)
-    p:SetNormalTexture("Interface\\Buttons\\WHITE8X8")
-    p.mark = p:CreateTexture(nil, "OVERLAY")
-    p.mark:SetPoint("TOPLEFT", 2, -2)
-    p.mark:SetPoint("BOTTOMRIGHT", -2, 2)
-    p.availTex = p:CreateTexture(nil, "OVERLAY")
-    p.availTex:SetAllPoints()
-    p.availTex:Hide()
-    p:SetScript("OnClick", function(self)
-        if self.point and self.point.kind == "available" then
-            A:SetCustomWaypoint(self.point.map, self.point.floor or 0, self.point.x, self.point.y, self.point.label, true)
-            return
-        end
-        A:SelectQuest(self.id)
-        A:SetNavigationPoint(self.id, self.point)
-    end)
-    p:SetScript("OnEnter", function(self)
-        if not GameTooltip or not self.point then return end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:ClearLines()
-        if self.point.kind == "available" then
-            local lvl = self.point.level and ("[" .. self.point.level .. (self.point.daily and "*" or "") .. "] ") or ""
-            GameTooltip:SetText(lvl .. (self.point.title or "Доступное задание"), 1, 0.88, 0.32)
-            GameTooltip:AddLine("Выдаёт: " .. (self.point.giver or "Квестодатель"), 0.90, 0.94, 0.98, true)
-            GameTooltip:AddLine(string.format("Координаты: %.1f, %.1f", self.point.x * 100, self.point.y * 100), 0.65, 0.78, 0.92)
-            GameTooltip:AddLine("ЛКМ: Направить стрелку-навигатор к квестодателю", 0.42, 0.94, 0.58)
-            GameTooltip:Show()
-            return
-        end
-        local q = A.byID[self.id]
-        GameTooltip:SetText(q and q.title or "Задание", 1, 0.90, 0.55)
-        GameTooltip:AddLine(self.point.label or labels[self.point.kind], 0.88, 0.90, 0.94, true)
-        GameTooltip:AddLine(string.format("%s  (%.1f, %.1f)", labels[self.point.kind] or "", self.point.x * 100, self.point.y * 100), 0.65, 0.72, 0.82)
-        GameTooltip:AddLine("ЛКМ: выбрать задание и направить навигатор", 0.45, 0.88, 0.55)
-        GameTooltip:Show()
-    end)
-    p:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-    return p
-end
-
-local function drawPins()
-    local map, floor, index, haloCount = GetCurrentMapAreaID(), floorNumber(), 0, 0
-    if blob and drawn then blob:DrawQuestBlob(drawn, false) drawn = nil end
-    local poi = native[A.selected]
-    if blob and poi and poi.kind == "area" and A.db.filters.area then
-        drawn = A.selected
-        blob:DrawQuestBlob(drawn, true)
-    end
-
-    local solo = A.db and A.db.soloQuest
-    for _, quest in ipairs(A.quests) do
-        if not solo or quest.id == solo then
-        local selected = quest.id == A.selected
-        local qPoints = A:MapPoints(quest.id)
-        -- Draw colored execution area highlight around active quest objectives on this map
-        if A.db.filters.area and not quest.complete then
-            local minX, maxX, minY, maxY, count = 1, 0, 1, 0, 0
-            for _, pt in ipairs(qPoints) do
-                if pt.map == map and (pt.floor or 0) == floor then
-                    minX, maxX = math.min(minX, pt.x), math.max(maxX, pt.x)
-                    minY, maxY = math.min(minY, pt.y), math.max(maxY, pt.y)
-                    count = count + 1
-                end
-            end
-            if count > 0 and not (selected and drawn) then
-                haloCount = haloCount + 1
-                local h = getHalo(haloCount)
-                local cx, cy = (minX + maxX) * 0.5, (minY + maxY) * 0.5
-                local spanW = math.max(0.055, (maxX - minX) + 0.045) * canvas:GetWidth()
-                local spanH = math.max(0.055, (maxY - minY) + 0.045) * canvas:GetHeight()
-                h:SetSize(spanW, spanH)
-                if selected then
-                    h:SetTexture(0.98, 0.80, 0.24, 0.16)
-                else
-                    h:SetTexture(0.24, 0.68, 0.95, 0.08)
-                end
-                at(h, cx, cy)
-                h:Show()
-            end
-        end
-
-        for _, point in ipairs(qPoints) do
-            if point.map == map and (point.floor or 0) == floor and not point.isFallbackArea and A.db.filters[point.kind] then
-                index = index + 1
-                local p = pins[index] or newPin()
-                pins[index], p.id, p.point = p, quest.id, point
-                p.availTex:Hide()
-                if point.kind == "object" then
-                    styleObjectAddonIcon(p, selected and 20 or 16, 1)
-                else
-                    clearCustomPinArt(p)
-                    local c = colors[point.kind]
-                    p.mark:SetTexture(c[1], c[2], c[3], 1)
-                    p.mark:Show()
-                    if selected then
-                        p:GetNormalTexture():SetVertexColor(1, 0.90, 0.45)
-                    else
-                        p:GetNormalTexture():SetVertexColor(0.08, 0.08, 0.10)
-                    end
-                    local sz = selected and 14 or 10
-                    p:SetSize(sz, sz)
-                end
-                p:SetFrameLevel(canvas:GetFrameLevel() + (point.kind == "object" and 7 or (selected and 6 or 4)))
-                at(p, point.x, point.y)
-                p:Show()
-            end
-        end
-        end
-    end
-
-    -- Questie-style Available Quests (!) markers on the addon map
-    if not solo and A.db and A.db.filters.available ~= false and A.GetAvailableQuests then
-        for _, aq in ipairs(A:GetAvailableQuests(map, floor)) do
-            index = index + 1
-            local p = pins[index] or newPin()
-            pins[index], p.id, p.point = p, aq.id, aq
-            clearCustomPinArt(p)
-            p.mark:Hide()
-            if p:GetNormalTexture() then p:GetNormalTexture():SetAlpha(0) end
-            p.availTex:SetTexture(AVAIL_ICON_PATH)
-            if aq.daily then
-                p.availTex:SetVertexColor(0.35, 0.88, 1.00, 1)
-            else
-                p.availTex:SetVertexColor(1, 1, 1, 1)
-            end
-            p.availTex:Show()
-            p:SetSize(16, 16)
-            p:SetFrameLevel(canvas:GetFrameLevel() + 5)
-            at(p, aq.x, aq.y)
-            p:Show()
-        end
-    end
-
-    if A.customWaypoint and A.customWaypoint.map == map and (A.customWaypoint.floor or 0) == floor then
-        index = index + 1
-        local p = pins[index] or newPin()
-        pins[index], p.id, p.point = p, A.selected, A.customWaypoint
-        clearCustomPinArt(p)
-        p.availTex:Hide()
-        local c = colors.waypoint
-        p.mark:SetTexture(c[1], c[2], c[3], 1)
-        p.mark:Show()
-        p:GetNormalTexture():SetVertexColor(1, 0.95, 0.55)
-        p:SetSize(16, 16)
-        p:SetFrameLevel(canvas:GetFrameLevel() + 8)
-        at(p, A.customWaypoint.x, A.customWaypoint.y)
-        p:Show()
-    end
-    for i = haloCount + 1, #halos do halos[i]:Hide() end
-    for i = index + 1, #pins do pins[i]:Hide() end
-    note:SetText(index == 0 and "На карте нет видимых маркеров" or
-        (A.selected and A.byID[A.selected] and ("Выбрано: " .. A.byID[A.selected].title) or "Выберите квест в списке справа"))
-end
-
-local function refreshSidebar()
-    if not sideContent then return end
-    local map, floor = GetCurrentMapAreaID(), floorNumber()
-    local availList = (A.GetAvailableQuests and A:GetAvailableQuests(map, floor)) or {}
-    local activeCount = 0
-    for _, q in ipairs(A.quests or {}) do
-        if not (A.db.hideComplete and q.complete) then activeCount = activeCount + 1 end
-    end
-
-    if tabActiveBtn then
-        tabActiveBtn:SetText("Активные (" .. activeCount .. ")")
-        tabActiveBtn:SetActive(sideMode == "active")
-    end
-    if tabAvailBtn then
-        tabAvailBtn:SetText("Доступные (" .. #availList .. ")")
-        tabAvailBtn:SetActive(sideMode == "available")
-    end
-
-    local hasSubBar = false
-    if sideSoloBtn then
-        if sideMode == "active" and A.db and A.db.soloQuest and A.byID[A.db.soloQuest] then
-            sideSoloBtn:Show()
-            hasSubBar = true
-        else
-            sideSoloBtn:Hide()
-        end
-    end
-    if lvlFilterBtn then
-        if sideMode == "available" then
-            lvlFilterBtn:SetText(A.db.showAllAvailableLevels and "Все уровни: ВКЛ" or "Все уровни: ВЫКЛ")
-            lvlFilterBtn:SetActive(A.db.showAllAvailableLevels and true or false)
-            lvlFilterBtn:Show()
-            hasSubBar = true
-        else
-            lvlFilterBtn:Hide()
-        end
-    end
-    if sideScroll then
-        sideScroll:ClearAllPoints()
-        sideScroll:SetPoint("TOPLEFT", 4, hasSubBar and -48 or -28)
-        sideScroll:SetPoint("BOTTOMRIGHT", -4, 4)
-    end
-
-    local w = sideScroll:GetWidth() - 6
-    sideContent:SetWidth(w)
-    local y = 0
-    local used = 0
-
-    local function acquireSideRow(idx)
-        local r = sideRows[idx]
-        if r then return r end
-        r = CreateFrame("Button", nil, sideContent)
-        r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
-        r.bg = r:CreateTexture(nil, "BACKGROUND")
-        r.bg:SetAllPoints()
-        r.bg:SetTexture(0.36, 0.28, 0.11, 0.48)
-        r.bar = r:CreateTexture(nil, "OVERLAY")
-        r.bar:SetWidth(2)
-        r.bar:SetPoint("TOPLEFT", 0, -1)
-        r.bar:SetPoint("BOTTOMLEFT", 0, 1)
-        r.bar:SetTexture(0.96, 0.80, 0.34, 0.95)
-
-        local nb = CreateFrame("Button", nil, r, "SirusQuestModernButtonTemplate")
-        nb:SetSize(22, 16)
-        nb:SetPoint("TOPLEFT", 4, -4)
-        nb.label = nb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        if nb.label.SetJustifyH then nb.label:SetJustifyH("CENTER") end
-        nb.label:SetPoint("CENTER", 0, 0)
-        nb:SetScript("OnClick", function(self)
-            local parent = self:GetParent()
-            if parent.availQuest then
-                local aq = parent.availQuest
-                A:SetCustomWaypoint(aq.map, aq.floor or 0, aq.x, aq.y, aq.label, true)
-                return
-            end
-            local qid = parent.questID
-            if qid and A.ToggleSoloMinimap then A:ToggleSoloMinimap(qid) end
-        end)
-        r.numBtn = nb
-
-        r.title = U.Text(r, "GameFontNormalSmall")
-        r.sub = U.Text(r, "GameFontHighlightSmall")
-        r:SetScript("OnClick", function(self)
-            if self.availQuest then
-                local aq = self.availQuest
-                A:SetCustomWaypoint(aq.map, aq.floor or 0, aq.x, aq.y, aq.label, true)
-                return
-            end
-            A.db.navigation = true
-            A.customWaypoint = nil
-            A:SelectQuest(self.questID)
-        end)
-        sideRows[idx] = r
-        return r
-    end
-
-    if sideMode == "available" then
-        for _, aq in ipairs(availList) do
-            used = used + 1
-            local r = acquireSideRow(used)
-            r.questID = aq.id
-            r.availQuest = aq
-            local isTarget = A.customWaypoint and math.abs(A.customWaypoint.x - aq.x) < 0.002 and math.abs(A.customWaypoint.y - aq.y) < 0.002
-            r.numBtn.label:SetText("!")
-            if r.numBtn.SetBackdropColor then
-                if aq.daily then
-                    r.numBtn:SetBackdropColor(0.08, 0.24, 0.36, 0.96)
-                    r.numBtn:SetBackdropBorderColor(0.32, 0.86, 1.00, 0.95)
-                    r.numBtn.label:SetTextColor(0.45, 0.92, 1.00)
-                else
-                    r.numBtn:SetBackdropColor(0.28, 0.22, 0.08, 0.96)
-                    r.numBtn:SetBackdropBorderColor(0.96, 0.80, 0.30, 0.95)
-                    r.numBtn.label:SetTextColor(1.00, 0.88, 0.32)
-                end
-            end
-
-            r.title:ClearAllPoints()
-            r.title:SetPoint("TOPLEFT", 30, -4)
-            r.title:SetWidth(w - 34)
-            local lvlPrefix = aq.level and ("[" .. aq.level .. (aq.daily and "*" or "") .. "] ") or ""
-            r.title:SetText(lvlPrefix .. aq.title)
-            local dc = GetQuestDifficultyColor and aq.level and GetQuestDifficultyColor(aq.level)
-            if dc then
-                r.title:SetTextColor(dc.r, dc.g, dc.b)
-            else
-                r.title:SetTextColor(1.00, 0.88, 0.42)
-            end
-
-            r.sub:ClearAllPoints()
-            r.sub:SetPoint("TOPLEFT", 6, -21)
-            r.sub:SetWidth(w - 10)
-            r.sub:SetText(string.format("%s (%.1f, %.1f)", aq.giver or "NPC", aq.x * 100, aq.y * 100))
-            r.sub:SetTextColor(0.68, 0.76, 0.86)
-
-            local h = math.max(36, (r.title.GetStringHeight and r.title:GetStringHeight() or 12) + (r.sub.GetStringHeight and r.sub:GetStringHeight() or 11) + 12)
-            r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", 0, -y)
-            r:SetSize(w, h)
-            if isTarget then r.bg:Show() r.bar:Show() else r.bg:Hide() r.bar:Hide() end
-            r:Show()
-            y = y + h + 2
-        end
-        if used == 0 then
-            used = 1
-            local r = acquireSideRow(1)
-            r.questID, r.availQuest = nil, nil
-            r.numBtn.label:SetText("-")
-            r.title:ClearAllPoints()
-            r.title:SetPoint("TOPLEFT", 30, -4)
-            r.title:SetWidth(w - 34)
-            r.title:SetText("Нет доступных квестов")
-            r.title:SetTextColor(0.70, 0.74, 0.80)
-            r.sub:ClearAllPoints()
-            r.sub:SetPoint("TOPLEFT", 6, -21)
-            r.sub:SetWidth(w - 10)
-            r.sub:SetText("Включите 'Все уровни' выше")
-            r.sub:SetTextColor(0.56, 0.60, 0.68)
-            r:ClearAllPoints()
-            r:SetPoint("TOPLEFT", 0, 0)
-            r:SetSize(w, 38)
-            r.bg:Hide()
-            r.bar:Hide()
-            r:Show()
-            y = 40
-        end
-    else
-        for _, q in ipairs(A.quests) do
-            if not (A.db.hideComplete and q.complete) then
-                used = used + 1
-                local r = acquireSideRow(used)
-                r.questID = q.id
-                r.availQuest = nil
-                local isSolo = A.db and A.db.soloQuest == q.id
-                r.numBtn.label:SetText(q.complete and "?" or tostring(q.poiNum or q.num or ""))
-                if r.numBtn.SetBackdropColor then
-                    if isSolo then
-                        r.numBtn:SetBackdropColor(0.14, 0.46, 0.28, 0.98)
-                        r.numBtn:SetBackdropBorderColor(0.38, 0.98, 0.58, 1)
-                        r.numBtn.label:SetTextColor(1, 0.98, 0.80)
-                    else
-                        r.numBtn:SetBackdropColor(0.10, 0.11, 0.15, 0.92)
-                        r.numBtn:SetBackdropBorderColor(0.50, 0.40, 0.22, 0.82)
-                        r.numBtn.label:SetTextColor(0.94, 0.82, 0.48)
-                    end
-                end
-
-                r.title:ClearAllPoints()
-                r.title:SetPoint("TOPLEFT", 30, -4)
-                r.title:SetWidth(w - 34)
-                r.title:SetText(q.title)
-                if q.complete then
-                    r.title:SetTextColor(0.42, 0.90, 0.54)
-                elseif q.id == A.selected then
-                    r.title:SetTextColor(1, 0.93, 0.65)
-                else
-                    r.title:SetTextColor(0.92, 0.89, 0.80)
-                end
-
-                local subText = q.complete and "[Готово] К сдаче" or (q.objectives[1] and q.objectives[1].text or q.zone or "")
-                r.sub:ClearAllPoints()
-                r.sub:SetPoint("TOPLEFT", 6, -21)
-                r.sub:SetWidth(w - 10)
-                r.sub:SetText(subText)
-                r.sub:SetTextColor(0.68, 0.72, 0.79)
-
-                local h = math.max(36, (r.title.GetStringHeight and r.title:GetStringHeight() or 12) + (r.sub.GetStringHeight and r.sub:GetStringHeight() or 11) + 12)
-                r:ClearAllPoints()
-                r:SetPoint("TOPLEFT", 0, -y)
-                r:SetSize(w, h)
-                if q.id == A.selected then r.bg:Show() r.bar:Show() else r.bg:Hide() r.bar:Hide() end
-                r:Show()
-                y = y + h + 2
-            end
-        end
-    end
-    for i = used + 1, #sideRows do sideRows[i]:Hide() end
-    sideContent:SetHeight(math.max(1, y))
-end
-
-local function refreshFilterButtons()
-    for kind, btn in pairs(filterButtons) do
-        btn:SetActive(A.db and A.db.filters[kind])
-    end
-    if zoomLabel then
-        zoomLabel:SetText(string.format("%.1fx", zoom))
-    end
-end
-
-local function paint()
-    canvas:SetSize(scroll:GetWidth() * zoom, scroll:GetHeight() * zoom)
-    terrain()
-    drawPins()
-    refreshSidebar()
-    refreshFilterButtons()
-    local id = GetCurrentMapZone and GetCurrentMapZone()
-    local continent = GetCurrentMapContinent and GetCurrentMapContinent()
-    local name
-    if id and id > 0 and continent and continent > 0 and GetMapZones then
-        name = select(id, GetMapZones(continent))
-    end
-    caption:SetText(name or GetMapInfo() or "Карта мира")
-end
-
-local function pan(x, y)
-    scroll:SetHorizontalScroll(math.max(0, math.min(canvas:GetWidth() - scroll:GetWidth(), x)))
-    scroll:SetVerticalScroll(math.max(0, math.min(canvas:GetHeight() - scroll:GetHeight(), y)))
-end
-
-local function changeZoom(step, cursor)
-    local nextZoom = math.max(1, math.min(4, zoom + step * 0.5))
-    if nextZoom == zoom then return end
-    local x, y = scroll:GetWidth() / 2, scroll:GetHeight() / 2
-    if cursor and GetCursorPosition then
-        local cx, cy = GetCursorPosition()
-        local es = scroll:GetEffectiveScale()
-        if es and es > 0 and scroll:GetLeft() and scroll:GetTop() then
-            x, y = cx / es - scroll:GetLeft(), scroll:GetTop() - cy / es
-        end
-    end
-    local ratio = nextZoom / zoom
-    zoom = nextZoom
-    paint()
-    pan((scroll:GetHorizontalScroll() + x) * ratio - x, (scroll:GetVerticalScroll() + y) * ratio - y)
-end
-
-local function showQuestZone()
-    if not A.selected or stockVisible() then return end
-    local id, level
-    if GetQuestWorldMapAreaID then id, level = GetQuestWorldMapAreaID(A.selected) end
-    if not id or id <= 0 then
-        local p = A:MapPoints(A.selected)[1]
-        if p then id, level = p.map - 1, p.floor end
-    end
-    if id and id > 0 and SetMapByID then
-        ownContext = true
-        if GetCurrentMapAreaID() ~= id + 1 then SetMapByID(id) end
-        if level and level > 0 and level ~= floorNumber() and SetDungeonMapLevel then SetDungeonMapLevel(level) end
-    end
-end
-
-local function updatePlayer()
-    if not player or not GetPlayerMapPosition then return end
-    local x, y = GetPlayerMapPosition("player")
-    if A:ValidMapPosition(x, y) then
-        if playerArrow and GetPlayerFacing then
-            playerArrow:SetAngle(-(GetPlayerFacing() or 0))
-        end
-        at(player, x, y)
-        player:Show()
-    else
-        player:Hide()
-    end
-end
-
-local function createView()
-    view = U.Panel("SirusQuestModernMap", UIParent)
-    view:Hide()
-    view:SetFrameStrata("DIALOG")
-    view:SetSize(VIEW_W, VIEW_H)
-    view:SetPoint("CENTER")
-    view:EnableMouse(true)
-    view:SetMovable(true)
-    view:SetClampedToScreen(true)
-    view:RegisterForDrag("LeftButton")
-    view:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    view:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-
-    caption = U.Text(view, "GameFontNormalLarge")
-    caption:SetPoint("TOPLEFT", 14, -9)
-    caption:SetWidth(270)
-    caption:SetHeight(20)
-    caption:SetTextColor(0.98, 0.87, 0.54)
-
-    note = U.Text(view, "GameFontHighlightSmall")
-    note:SetPoint("BOTTOMLEFT", 14, 9)
-    note:SetWidth(290)
-    note:SetHeight(16)
-    note:SetTextColor(0.76, 0.80, 0.86)
-
-    local function topBtn(label, width, x, callback)
-        local b = U.Button(view, label, width, callback, 20)
-        b:SetPoint("TOPRIGHT", x, -8)
-        return b
-    end
-    topBtn("X", 24, -8, function() view:Hide() end)
-    topBtn("Опции", 50, -35, function()
-        if A.ToggleSettings then A:ToggleSettings() elseif A.OpenSettings then A:OpenSettings() end
-    end)
-    topBtn("+", 24, -88, function() changeZoom(1) end)
-    zoomLabel = U.Text(view, "GameFontHighlightSmall", "1.0x")
-    zoomLabel:SetPoint("TOPRIGHT", -116, -12)
-    topBtn("-", 24, -148, function() changeZoom(-1) end)
-    topBtn("К цели", 60, -175, function()
-        showQuestZone()
-        A:RefreshMap()
-    end)
-    topBtn("Игрок", 54, -238, function()
-        if not stockVisible() and SetMapToCurrentZone then
-            ownContext = true
-            SetMapToCurrentZone()
-            A:RefreshMap()
-        end
-    end)
-
-    -- Bottom filter bar (including Questie-style Available Quests filter)
-    local filterDefs = {
-        { "area", "Области", 58 },
-        { "mob", "Мобы", 48 },
-        { "npc", "NPC", 42 },
-        { "object", "Объекты", 60 },
-        { "available", "! Квесты", 66 },
-    }
-    local fx = -116
-    for i = #filterDefs, 1, -1 do
-        local def = filterDefs[i]
-        local kind = def[1]
-        local fb = U.Button(view, def[2], def[3], function()
-            A.db.filters[kind] = not A.db.filters[kind]
-            A:RefreshMap()
-        end, 19)
-        fb:SetPoint("BOTTOMRIGHT", fx, 7)
-        filterButtons[kind] = fb
-        fx = fx - def[3] - 4
-    end
-
-    -- Alpha quick controls
-    local alphaMinus = U.Button(view, "Прозр -", 50, function()
-        A.db.mapAlpha = A.Clamp((A.db.mapAlpha or 0.96) - 0.10, 0.96, 0.40, 1)
-        view:SetAlpha(A.db.mapAlpha)
-    end, 19)
-    alphaMinus:SetPoint("BOTTOMRIGHT", -62, 7)
-    local alphaPlus = U.Button(view, "Прозр +", 50, function()
-        A.db.mapAlpha = A.Clamp((A.db.mapAlpha or 0.96) + 0.10, 0.96, 0.40, 1)
-        view:SetAlpha(A.db.mapAlpha)
-    end, 19)
-    alphaPlus:SetPoint("BOTTOMRIGHT", -8, 7)
-
-    scroll = CreateFrame("ScrollFrame", nil, view)
-    scroll:SetSize(600, 400)
-    scroll:SetPoint("TOPLEFT", 12, -34)
-    canvas = CreateFrame("Frame", nil, scroll)
-    canvas:SetSize(600, 400)
-    scroll:SetScrollChild(canvas)
-    scroll:EnableMouse(true)
-    scroll:EnableMouseWheel(true)
-    scroll:SetScript("OnMouseWheel", function(_, d) changeZoom(d, true) end)
-    scroll:SetScript("OnMouseDown", function(_, buttonName)
-        if buttonName == "RightButton" then
-            if not stockVisible() and ZoomOut then
-                ownContext = true
-                ZoomOut()
-                A:RefreshMap()
-            end
-            return
-        end
-        if buttonName ~= "LeftButton" or not GetCursorPosition then return end
-        if IsAltKeyDown and IsAltKeyDown() and A.db and A.db.chatWaypoints and A.SetCustomWaypoint then
-            local cx, cy = GetCursorPosition()
-            local es = scroll:GetEffectiveScale() or 1
-            if es > 0 and scroll:GetLeft() and scroll:GetTop() and canvas:GetWidth() > 0 and canvas:GetHeight() > 0 then
-                local lx = (cx / es - scroll:GetLeft()) + scroll:GetHorizontalScroll()
-                local ly = (scroll:GetTop() - cy / es) + scroll:GetVerticalScroll()
-                local mx, my = lx / canvas:GetWidth(), ly / canvas:GetHeight()
-                if A:ValidMapPosition(mx, my) then
-                    A:SetCustomWaypoint(GetCurrentMapAreaID(), floorNumber(), mx, my,
-                        string.format("Точка %.1f, %.1f", mx * 100, my * 100))
-                    return
-                end
-            end
-        end
-        local x, y = GetCursorPosition()
-        drag = { x, y, scroll:GetHorizontalScroll(), scroll:GetVerticalScroll() }
-    end)
-    scroll:SetScript("OnMouseUp", function() drag = nil end)
-
-    -- Retail & Questie Quest Sidebar on the right side of the map (Active | Available tabs)
-    local sidePanel = CreateFrame("Frame", nil, view, "SirusQuestModernPanelTemplate")
-    sidePanel:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 8, 0)
-    sidePanel:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -10, 32)
-    if sidePanel.SetBackdropColor then sidePanel:SetBackdropColor(0.03, 0.035, 0.05, 0.85) end
-    if sidePanel.SetBackdropBorderColor then sidePanel:SetBackdropBorderColor(0.38, 0.30, 0.16, 0.70) end
-
-    tabActiveBtn = U.Button(sidePanel, "Активные", 98, function()
-        sideMode = "active"
-        refreshSidebar()
-    end, 19)
-    tabActiveBtn:SetPoint("TOPLEFT", 5, -5)
-
-    tabAvailBtn = U.Button(sidePanel, "Доступные", 98, function()
-        sideMode = "available"
-        refreshSidebar()
-    end, 19)
-    tabAvailBtn:SetPoint("TOPRIGHT", -5, -5)
-
-    sideSoloBtn = U.Button(sidePanel, "Миникарта: Показать все", 198, function()
-        if A.ClearSoloMinimap then A:ClearSoloMinimap() end
-    end, 17)
-    sideSoloBtn:SetPoint("TOPLEFT", 6, -27)
-    sideSoloBtn:SetActive(true)
-    sideSoloBtn:Hide()
-
-    lvlFilterBtn = U.Button(sidePanel, "Все уровни: ВЫКЛ", 198, function()
-        A.db.showAllAvailableLevels = not A.db.showAllAvailableLevels
-        A:RefreshMap()
-    end, 17)
-    lvlFilterBtn:SetPoint("TOPLEFT", 6, -27)
-    lvlFilterBtn:Hide()
-
-    sideScroll = CreateFrame("ScrollFrame", nil, sidePanel)
-    sideScroll:SetPoint("TOPLEFT", 4, -28)
-    sideScroll:SetPoint("BOTTOMRIGHT", -4, 4)
-    sideContent = CreateFrame("Frame", nil, sideScroll)
-    sideContent:SetSize(1, 1)
-    sideScroll:SetScrollChild(sideContent)
-    sideScroll:EnableMouseWheel(true)
-    sideScroll:SetScript("OnMouseWheel", function(f, steps)
-        local limit = math.max(0, sideContent:GetHeight() - f:GetHeight())
-        f:SetVerticalScroll(math.max(0, math.min(limit, f:GetVerticalScroll() - steps * 32)))
-    end)
-
-    local ok, b = pcall(CreateFrame, "QuestPOIFrame", nil, canvas)
-    if ok and b and b.DrawQuestBlob and WorldMapBlobFrame_OnLoad then
-        blob = b
-        blob:SetAllPoints(canvas)
-        blob:EnableMouse(false)
-        local region = blob:CreateTexture(nil, "ARTWORK")
-        region:SetAllPoints(blob)
-        WorldMapBlobFrame_OnLoad(blob)
-    end
-
-    local marker = CreateFrame("Frame", nil, canvas)
-    marker:SetSize(18, 18)
-    marker:SetFrameLevel(canvas:GetFrameLevel() + 9)
-    player = marker
-    if U.CreateVectorArrow then
-        playerArrow = U.CreateVectorArrow(marker, 18, 0.55)
-        playerArrow:SetPoint("CENTER")
-        playerArrow:SetColor(0.35, 0.96, 0.62, 1)
-    end
-
-    local elapsed = 0
-    view:SetScript("OnUpdate", function(_, dt)
-        if drag and GetCursorPosition then
-            local cx, cy = GetCursorPosition()
-            local s = scroll:GetEffectiveScale()
-            if s and s > 0 then
-                pan(drag[3] + (drag[1] - cx) / s, drag[4] + (cy - drag[2]) / s)
-            end
-        end
-        elapsed = elapsed + (dt or 0)
-        if elapsed >= 0.2 then
-            elapsed = 0
-            updatePlayer()
-        end
-    end)
-    view:SetScript("OnHide", function()
-        drag = nil
-        if ownContext and not stockVisible() then
-            if oldMap and oldMap > 0 and SetMapByID then
-                SetMapByID(oldMap - 1)
-                if oldFloor and oldFloor > 0 and SetDungeonMapLevel then SetDungeonMapLevel(oldFloor) end
-            elseif oldContinent and SetMapZoom then
-                SetMapZoom(oldContinent)
-            elseif SetMapToCurrentZone then
-                SetMapToCurrentZone()
-            end
-        end
-        ownContext = nil
-    end)
-    if type(UISpecialFrames) == "table" then
-        table.insert(UISpecialFrames, "SirusQuestModernMap")
-    end
+local function hideNumber(pin)
+    if pin.numberBg then pin.numberBg:Hide() pin.number:Hide() end
 end
 
 function A:OpenMap()
-    if not self.db or not self.db.map then return end
-    if not view then createView() end
-    if not view:IsShown() then
-        oldMap, oldFloor, oldContinent = GetCurrentMapAreaID(), floorNumber(), GetCurrentMapContinent and GetCurrentMapContinent()
-        if not stockVisible() then
-            ownContext = true
-            if SetMapToCurrentZone then SetMapToCurrentZone() end
-            showQuestZone()
-        end
-        zoom, lastSelection = 1, self.selected
-        view:Show()
-        pan(0, 0)
+    if not stockVisible() then
+        if type(ToggleWorldMap) == "function" then ToggleWorldMap()
+        elseif WorldMapFrame and ShowUIPanel then ShowUIPanel(WorldMapFrame) end
     end
     self:RefreshMap()
-    if self.RefreshNavigation then self:RefreshNavigation() end
 end
 
 function A:ToggleMap()
-    if view and view:IsShown() then
-        view:Hide()
-    else
-        self:OpenMap()
+    if type(ToggleWorldMap) == "function" then ToggleWorldMap()
+    elseif WorldMapFrame then
+        if stockVisible() and HideUIPanel then HideUIPanel(WorldMapFrame)
+        elseif ShowUIPanel then ShowUIPanel(WorldMapFrame) end
+    end
+end
+
+function A:ShowSelectedQuestZone()
+    self:OpenMap()
+    local id, level
+    if self.selected and GetQuestWorldMapAreaID then id, level = GetQuestWorldMapAreaID(self.selected) end
+    if (not id or id <= 0) and self.selected then
+        local point = self:MapPoints(self.selected)[1]
+        if point then id, level = point.map, point.floor end
+    end
+    if id and id > 0 and SetMapByID then
+        SetMapByID(id)
+        if level and level > 0 and SetDungeonMapLevel then SetDungeonMapLevel(level) end
+        self:RefreshMap()
     end
 end
 
@@ -1257,11 +378,40 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
         return
     end
 
+    local bounds = A.ContinentMapBounds
+    local continent = floor == 0 and bounds and bounds[map]
+    if not (continent and continent[1] == map) then continent = nil end
+    local function project(point)
+        if point.map == map and (point.floor or 0) == floor then return point.x, point.y end
+        if not continent or (point.floor or 0) ~= 0 then return end
+        local source = bounds[point.map]
+        if not source or source[1] ~= map then return end
+        local x = (source[2] + point.x * (source[3] - source[2]) - continent[2]) / (continent[3] - continent[2])
+        local y = (source[4] + point.y * (source[5] - source[4]) - continent[4]) / (continent[5] - continent[4])
+        if x > 0 and x < 1 and y > 0 and y < 1 then return x, y end
+    end
+
+    -- Keep Blizzard's clickable quest markers clear of our additional markers.
+    local function overlapsNative(point, pinSize)
+        local half = pinSize / 2
+        for id, poi in pairs(native) do
+            if (not A.db.soloQuest or id == A.db.soloQuest) and poi.map == map and (poi.floor or 0) == floor
+                and math.abs(point.x - poi.x) * w * coordScale < half + 10
+                and math.abs(point.y - poi.y) * h * coordScale < half + 10 then
+                return true
+            end
+        end
+        return false
+    end
+
     local function acquirePin(idx)
         local p = pool[idx]
         if p then return p end
         p = CreateFrame("Button", prefix .. idx, host)
-        p:SetFrameStrata(host.GetFrameStrata and host:GetFrameStrata() or "FULLSCREEN")
+        -- Sirus can draw the map itself above the detail frame's DIALOG strata.
+        -- Keep stock map markers above that canvas; ordinary tooltips use a higher level.
+        p:SetFrameStrata(prefix == "SirusQuestModernWorldMapPin" and "TOOLTIP"
+            or (host.GetFrameStrata and host:GetFrameStrata() or "FULLSCREEN"))
         p:SetFrameLevel((host.GetFrameLevel and host:GetFrameLevel() or 10) + 12)
         p:SetSize(14, 14)
         p.ring = p:CreateTexture(nil, "BACKGROUND")
@@ -1293,6 +443,11 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
                 local lvl = self.point.level and ("[" .. self.point.level .. (self.point.daily and "*" or "") .. "] ") or ""
                 GameTooltip:SetText(lvl .. (self.point.title or "Доступное задание"), 1, 0.88, 0.32)
                 GameTooltip:AddLine("Выдаёт: " .. (self.point.giver or "Квестодатель"), 0.90, 0.94, 0.98, true)
+                if self.point.source == "learned" then
+                    GameTooltip:AddLine("Ранее обнаружено игроком; доступность могла измениться", 0.68, 0.72, 0.80, true)
+                else
+                    GameTooltip:AddLine("Данные базы; доступность на Sirus не подтверждена", 0.68, 0.72, 0.80, true)
+                end
                 GameTooltip:AddLine(string.format("%.1f, %.1f | ЛКМ: стрелка-навигатор", self.point.x * 100, self.point.y * 100), 0.42, 0.94, 0.58)
                 GameTooltip:Show()
                 return
@@ -1300,7 +455,15 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
             local q = self.questID and A.byID[self.questID]
             GameTooltip:AddLine(q and q.title or "Точка задания", 0.98, 0.88, 0.48)
             GameTooltip:AddLine(self.point.label or labels[self.point.kind] or "", 0.90, 0.94, 0.98, true)
+            if self.point.learned then
+                GameTooltip:AddLine("Источник: изученная точка", 0.68, 0.72, 0.80)
+            elseif self.point.static then
+                GameTooltip:AddLine("Источник: база координат", 0.68, 0.72, 0.80)
+            elseif self.point.poi then
+                GameTooltip:AddLine("Источник: карта клиента", 0.68, 0.72, 0.80)
+            end
             GameTooltip:AddLine(string.format("%.1f, %.1f", self.point.x * 100, self.point.y * 100), 0.55, 0.88, 0.96)
+            GameTooltip:AddLine("ЛКМ: выбрать и проложить маршрут", 0.58, 0.64, 0.72, true)
             GameTooltip:Show()
         end)
         p:SetScript("OnLeave", function()
@@ -1310,33 +473,91 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
         return p
     end
 
-    local shown = 0
     local solo = A.db.soloQuest
+    local questPoints = {}
     for _, q in ipairs(A.quests or {}) do
-        if (solo and q.id == solo) or (not solo and not (A.db.hideComplete and q.complete)) then
-            for _, pt in ipairs(A:MapPoints(q.id)) do
-                if pt.map == map and (pt.floor or 0) == floor and pt.kind == "object"
-                    and (not compat.skipGenericMapPins or pt.static or pt.learned) then
+        if q.id == A.selected or (solo and q.id == solo) or (not solo and not (A.db.hideComplete and q.complete)) then
+            questPoints[q.id] = A:MapPoints(q.id)
+        end
+    end
+
+    -- MapPoints also uses the probe, so prepare its results before drawing areas here.
+    local probe, probedQuests = ensureProbeBlob(), {}
+    if probe then
+        for id, poi in pairs(native) do
+            if poi.kind == "area" and poi.map == map and (poi.floor or 0) == floor
+                and (not solo or id == solo) then
+                if pcall(probe.DrawQuestBlob, probe, id, true) then
+                    probedQuests[#probedQuests + 1] = id
+                end
+            end
+        end
+    end
+
+    local function insideNativeArea(point)
+        if not probe or #probedQuests == 0 then return false end
+        local ok, logIndex, count = pcall(probe.UpdateMouseOverTooltip, probe, point.x, point.y)
+        return ok and logIndex and count and count > 0
+    end
+
+    local shown = 0
+    for _, q in ipairs(A.quests or {}) do
+        if questPoints[q.id] then
+            for _, pt in ipairs(questPoints[q.id]) do
+                local x, y = project(pt)
+                local displayed = x and {x = x, y = y}
+                local selected = q.id == A.selected
+                if displayed and ((selected and (pt.kind == "area" or pt.kind == "object" or pt.kind == "mob" or pt.kind == "npc"))
+                    or (not pt.isFallbackArea and (pt.kind == "object" or pt.kind == "mob" or pt.kind == "npc")
+                    and A.db.filters[pt.kind] and (not compat.skipGenericMapPins or pt.static or pt.learned or pt.kind == "npc")
+                    and not overlapsNative(displayed, 15) and (pt.map ~= map or not insideNativeArea(pt)))) then
                     shown = shown + 1
                     local pin = acquirePin(shown)
                     pin.questID = q.id
                     pin.point = pt
                     pin.availTex:Hide()
-                    local sz = (q.id == A.selected) and 20 or 16
-                    styleObjectAddonIcon(pin, sz, 1)
+                    if q.complete and pt.kind == "npc" then
+                        hideNumber(pin)
+                        clearCustomPinArt(pin)
+                        pin.ring:Hide()
+                        pin.core:Hide()
+                        pin.availTex:SetTexture("Interface\\GossipFrame\\ActiveQuestIcon")
+                        pin.availTex:SetVertexColor(1, 1, 1, 1)
+                        pin.availTex:Show()
+                        pin:SetSize(16, 16)
+                    else
+                        numberPin(pin, q, pt.kind, q.id == A.selected and 15 or 13)
+                    end
+                    pin:SetAlpha((selected or A.db.targetQuests[q.id]) and 1 or 0.55)
                     pin:ClearAllPoints()
-                    pin:SetPoint("CENTER", detail, "TOPLEFT", pt.x * w * coordScale, -pt.y * h * coordScale)
+                    pin:SetPoint("CENTER", detail, "TOPLEFT", x * w * coordScale, -y * h * coordScale)
                     pin:Show()
                 end
             end
         end
     end
+    if probe then
+        for _, id in ipairs(probedQuests) do pcall(probe.DrawQuestBlob, probe, id, false) end
+    end
     if not solo and A.db.filters and A.db.filters.available ~= false and not compat.skipGenericMapPins and A.GetAvailableQuests then
-        for _, aq in ipairs(A:GetAvailableQuests(map, floor)) do
+        local available = {}
+        for _, aq in ipairs(A:GetAvailableQuests(map, floor)) do available[#available + 1] = aq end
+        if continent then
+            for zone, extent in pairs(bounds) do
+                if zone ~= map and extent[1] == map then
+                    for _, aq in ipairs(A:GetAvailableQuests(zone, 0)) do available[#available + 1] = aq end
+                end
+            end
+        end
+        for _, aq in ipairs(available) do
+            local x, y = project(aq)
+            if x and not overlapsNative({x = x, y = y}, 16) then
             shown = shown + 1
             local pin = acquirePin(shown)
             pin.questID = aq.id
             pin.point = aq
+            pin:SetAlpha(1)
+            hideNumber(pin)
             clearCustomPinArt(pin)
             pin.ring:Hide()
             pin.core:Hide()
@@ -1349,24 +570,22 @@ local function populateOverlayPinPool(pool, prefix, host, detail, coordScale)
             pin.availTex:Show()
             pin:SetSize(16, 16)
             pin:ClearAllPoints()
-            pin:SetPoint("CENTER", detail, "TOPLEFT", aq.x * w * coordScale, -aq.y * h * coordScale)
+            pin:SetPoint("CENTER", detail, "TOPLEFT", x * w * coordScale, -y * h * coordScale)
             pin:Show()
+            end
         end
     end
-    if A.customWaypoint and A.customWaypoint.map == map and (A.customWaypoint.floor or 0) == floor then
+    local waypointX, waypointY
+    if A.customWaypoint then waypointX, waypointY = project(A.customWaypoint) end
+    if waypointX then
         shown = shown + 1
         local pin = acquirePin(shown)
         pin.questID = A.selected
         pin.point = A.customWaypoint
-        clearCustomPinArt(pin)
-        pin.availTex:Hide()
-        pin:SetSize(16, 16)
-        pin.ring:SetVertexColor(1.00, 0.95, 0.55, 1.00)
-        pin.core:SetVertexColor(0.68, 0.42, 1.00, 1.00)
-        pin.ring:Show()
-        pin.core:Show()
+        pin:SetAlpha(1)
+        numberPin(pin, nil, "waypoint", 16)
         pin:ClearAllPoints()
-        pin:SetPoint("CENTER", detail, "TOPLEFT", A.customWaypoint.x * w * coordScale, -A.customWaypoint.y * h * coordScale)
+        pin:SetPoint("CENTER", detail, "TOPLEFT", waypointX * w * coordScale, -waypointY * h * coordScale)
         pin:Show()
     end
     for i = shown + 1, #pool do pool[i]:Hide() end
@@ -1436,8 +655,10 @@ local function updateStockWorldMapPins()
     end
     applyStockWorldMapSoloCanvasFilter()
     local detail = _G.WorldMapDetailFrame
-    local host = _G.WorldMapPOIFrame or detail
-    if A.db and A.db.minimapPins and stockVisible() and host and detail then
+    -- Some Sirus clients keep WorldMapPOIFrame hidden even while the map is open.
+    -- Parent our pins to the visible map canvas so they remain visible there.
+    local host = detail
+    if A.db and stockVisible() and host and detail then
         -- Match WorldMapFrame_DisplayQuestPOI scale factor when WorldMapPOIFrame (1.0) hosts pins over scaled WorldMapDetailFrame
         local dScale = (host ~= detail and detail.GetScale and detail:GetScale()) or 1
         populateOverlayPinPool(stockMapPins, "SirusQuestModernWorldMapPin", host, detail, dScale)
@@ -1449,7 +670,7 @@ local function updateStockWorldMapPins()
     if narciCanvas then
         bindAltWaypointClick(narciCanvas, narciCanvas)
     end
-    if A.db and A.db.minimapPins and narciMapCanvasVisible() and narciCanvas then
+    if A.db and narciMapCanvasVisible() and narciCanvas then
         populateOverlayPinPool(narciMapPins, "SirusQuestModernNarciMapPin", narciCanvas.overlayFrame or narciCanvas, narciCanvas, 1)
     else
         for i = 1, #narciMapPins do narciMapPins[i]:Hide() end
@@ -1458,31 +679,13 @@ end
 
 function A:RefreshMap()
     if not self.db then return end
-    local compat = self.GetCompatState and self:GetCompatState() or {}
-    if view and view:IsShown() and (not self.db.map or (compat.auto and (stockVisible() or narciMapCanvasVisible()))) then
-        view:Hide()
-    end
-    if view and view:IsShown() and self.selected ~= lastSelection then
-        lastSelection = self.selected
-        showQuestZone()
-    end
-    if self.db.navigation or self.db.minimapPins or stockVisible() or narciMapCanvasVisible() or (view and view:IsShown()) then
+    if self.db.navigation or self.db.minimapPins or stockVisible() or narciMapCanvasVisible() then
         readNative()
     else
         native = {}
     end
     if self.RefreshMinimapPins then self:RefreshMinimapPins() end
     updateStockWorldMapPins()
-    if not view or not view:IsShown() then return end
-    local id, floor = GetCurrentMapAreaID(), floorNumber()
-    if lastMap ~= id or lastFloor ~= floor then zoom = 1 pan(0, 0) end
-    lastMap, lastFloor = id, floor
-    local maxW = UIParent and UIParent.GetWidth and (UIParent:GetWidth() / (VIEW_W + 16)) or 1
-    local maxH = UIParent and UIParent.GetHeight and (UIParent:GetHeight() / (VIEW_H + 16)) or 1
-    view:SetScale(math.min(self.db.scale, maxW, maxH))
-    view:SetAlpha(self.db.mapAlpha or self.db.alpha)
-    paint()
-    updatePlayer()
 end
 
 local minimapEntries = {}
@@ -1617,26 +820,7 @@ local function updateMinimapPinPositions()
                 pin.point = pt
                 pin.distYards = math.floor(distYards + 0.5)
 
-                if pt.kind == "npc" then
-                    clearCustomPinArt(pin)
-                    pin:SetSize(16, 16)
-                    pin.ring:Hide()
-                    pin.core:Hide()
-                    pin.icon:SetTexture("Interface\\GossipFrame\\ActiveQuestIcon")
-                    pin.icon:Show()
-                elseif pt.kind == "object" then
-                    local sz = entry.primary and 16 or 13
-                    styleObjectAddonIcon(pin, sz, clamped and 0.80 or 1.0)
-                else
-                    clearCustomPinArt(pin)
-                    local c = colors[pt.kind] or colors.area
-                    pin:SetSize(entry.primary and 11 or 9, entry.primary and 11 or 9)
-                    pin.icon:Hide()
-                    pin.ring:SetVertexColor(0.08, 0.08, 0.10, clamped and 0.65 or 0.90)
-                    pin.core:SetVertexColor(c[1], c[2], c[3], clamped and 0.70 or 0.95)
-                    pin.ring:Show()
-                    pin.core:Show()
-                end
+                numberPin(pin, entry.questID and A.byID[entry.questID], pt.kind, entry.primary and 14 or 12)
                 pin:SetAlpha(clamped and 0.76 or 1.0)
                 pin:ClearAllPoints()
                 pin:SetPoint("CENTER", Minimap, "CENTER", nx * halfW, ny * halfH)
@@ -1668,13 +852,13 @@ function A:RefreshMinimapPins()
         if (solo and q.id == solo) or (not solo and not (self.db.hideComplete and q.complete)) then
             local isPrimary = (solo and q.id == solo) or (q.id == self.selected)
             local pts = self:MapPoints(q.id)
-            for _, pt in ipairs(pts) do
-                local allowPin = true
+            for pointIndex, pt in ipairs(pts) do
+                local allowPin = pt.kind == "mob" or pt.kind == "object" or isPrimary or pointIndex == 1 or ((pointIndex * 37) % 100) < (self.db.pinDensity or 100)
                 if compat.skipGenericMapPins and not (pt.static or pt.learned) then
                     allowPin = false
                 end
                 -- Always show exact static object pins inside areas; skip vague fallback area center when exact pins exist
-                if allowPin and not pt.isFallbackArea and (isPrimary or pt.kind == "object" or pt.kind == "npc") then
+                if allowPin and not pt.isFallbackArea and (isPrimary or pt.kind == "object" or pt.kind == "mob" or pt.kind == "npc") then
                     if pt.kind ~= "area" or isPrimary then
                         minimapEntries[#minimapEntries + 1] = {
                             questID = q.id,

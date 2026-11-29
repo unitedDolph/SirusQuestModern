@@ -141,6 +141,8 @@ function A:HandleSlashCommand(input)
         end
     elseif cmd == "map" then
         if self.ToggleMap then self:ToggleMap() end
+    elseif cmd == "texts" then
+        if self.OpenReadingJournal then self:OpenReadingJournal() end
     elseif cmd == "tracker" then
         local compat = self.GetCompatState and self:GetCompatState()
         if compat and compat.suppressOwnTracker then
@@ -173,7 +175,7 @@ function A:HandleSlashCommand(input)
         self:OpenDebug()
         printChat(self:FormatDiagnosticReport():gsub("\n", " | "))
     else
-        printChat("Команды: /sqm, /sqm map, /sqm way X Y, /sqm tracker, /sqm plates, /sqm scan, /sqm debug, /sqm reset")
+        printChat("Команды: /sqm, /sqm map, /sqm texts, /sqm way X Y, /sqm tracker, /sqm plates, /sqm scan, /sqm debug, /sqm reset")
     end
 end
 

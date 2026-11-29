@@ -303,7 +303,9 @@ local function getEquippedMinIlvl(equipLoc)
     return minLvl
 end
 
+local bestRewardButton
 function A:UpdateRewardHighlights()
+    if bestRewardButton then bestRewardButton:Hide() end
     for _, badge in pairs(rewardBadges) do
         badge:Hide()
     end
@@ -378,6 +380,19 @@ function A:UpdateRewardHighlights()
     if bestSellIdx and bestSellVal > 0 then
         local btn, isTile = resolveChoiceTarget(bestSellIdx)
         if btn then
+            if not inLog then
+                if not bestRewardButton then
+                    bestRewardButton = U.Button(btn, "Выбрать", 70, function(self)
+                        local target = self.choiceTarget
+                        if target and target.Click then target:Click() end
+                    end, 20)
+                end
+                bestRewardButton:SetParent(btn)
+                bestRewardButton:ClearAllPoints()
+                bestRewardButton:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 0, 0)
+                bestRewardButton.choiceTarget = btn
+                bestRewardButton:Show()
+            end
             local badge = getRewardBadge(btn, isTile)
             local gold = math.floor(bestSellVal / 10000)
             local silver = math.floor((bestSellVal % 10000) / 100)

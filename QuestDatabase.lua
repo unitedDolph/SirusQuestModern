@@ -1,6 +1,6 @@
 local A = SirusQuestModern
 
--- Confirmed standalone seed catalog (Classic/WotLK starter quests + Sirus Neverest x3 Norderon custom quests).
+-- Standalone seed catalog for selected Classic/WotLK starter quests.
 -- Each objective row: { leaderboardKind, {creatureIDs}, countKillsBoolean }.
 local catalog = {
     [7] = {{"monster", {6}, true}, finisher = 197},
@@ -20,10 +20,7 @@ local catalog = {
     [4641] = {finisher = 3143},
     [8325] = {{"monster", {15274}, true}, finisher = 15278},
     [3904] = {{"item", {}, false, {175704}}, finisher = 8256},
-    -- Confirmed in the Sirus client quest/creature caches & Sirus Norderon (AreaID 10278, MapID 954).
-    [26050] = {finisher = 75000},
-    [26051] = {{"monster", {75074}}, finisher = 75000},
-    [26054] = {{"monster", {75073}, true}, finisher = 75000},
+
 }
 
 -- Representative creature spawns in GetCurrentMapAreaID() space, percent x/y.
@@ -36,8 +33,7 @@ local spawns = {
     [2961] = {10, 44.9, 91.8}, [2980] = {10, 44.9, 77.1}, [3098] = {5, 42.0, 61.2}, [3124] = {5, 45.8, 60.1},
     [3143] = {5, 42.1, 68.3}, [3281] = {5, 40.5, 66.8}, [3287] = {5, 40.6, 62.6},
     [15274] = {463, 37.4, 24.8}, [15278] = {463, 38.0, 21.0},
-    -- Sirus custom Norderon spawns (MapID 954):
-    [75000] = {954, 51.2, 31.5}, [75073] = {954, 53.9, 30.8}, [75074] = {954, 51.8, 31.2},
+
 }
 
 -- Representative static GameObject spawns: { {mapID, xPct, yPct}, ... }
@@ -46,6 +42,88 @@ local objectSpawns = {
 }
 
 -- Extracted from Sirus 3.3.5a DBFilesClient\WorldMapArea.dbc (widthYards, heightYards by GetCurrentMapAreaID).
+-- World coordinates from the Sirus client WorldMapArea.dbc.
+-- {continent map ID, left, right, top, bottom}; map IDs are one-based.
+A.ContinentMapBounds = {
+    [5]={14,-1962.500,-7250.000,1808.333,-1716.667},
+    [10]={14,2047.917,-3089.583,-272.917,-3697.917},
+    [12]={14,2622.917,-7510.417,1612.500,-5143.750},
+    [14]={14,17066.600,-19733.211,12799.900,-11733.300},
+    [15]={15,18171.971,-22569.211,11176.344,-15973.344},
+    [16]={15,783.333,-2016.667,1500.000,-366.667},
+    [17]={15,-866.667,-4466.667,-133.333,-2533.333},
+    [18]={15,-2079.167,-4566.667,-5889.583,-7547.917},
+    [20]={15,-1241.667,-4591.667,-10566.666,-12800.000},
+    [21]={15,3033.333,-1485.417,3837.500,825.000},
+    [22]={15,3450.000,-750.000,1666.667,-1133.333},
+    [23]={15,416.667,-3883.333,3366.667,500.000},
+    [24]={15,-2287.500,-6318.750,3704.167,1016.667},
+    [25]={15,1066.667,-2133.333,400.000,-1733.333},
+    [27]={15,-1575.000,-5425.000,1466.667,-1100.000},
+    [28]={15,1802.083,-3122.917,-3877.083,-7160.417},
+    [29]={15,-322.917,-2554.167,-6100.000,-7587.500},
+    [30]={15,-266.667,-3195.833,-7031.250,-8983.333},
+    [31]={15,1535.417,-1935.417,-7939.583,-10254.166},
+    [33]={15,-833.333,-3333.333,-9866.666,-11533.333},
+    [35]={15,833.333,-1866.667,-9716.666,-11516.666},
+    [36]={15,-1993.750,-4752.083,-4487.500,-6327.083},
+    [37]={15,-1570.833,-3741.667,-8575.000,-10022.916},
+    [38]={15,2220.833,-4160.417,-11168.750,-15422.916},
+    [39]={15,-2222.917,-4516.667,-9620.833,-11150.000},
+    [40]={15,3016.667,-483.333,-9400.000,-11733.333},
+    [41]={15,-389.583,-4525.000,-2147.917,-4904.167},
+    [42]={14,3814.583,-1277.083,11831.250,8437.500},
+    [43]={14,2941.667,-3608.333,8333.333,3966.667},
+    [44]={14,1700.000,-4066.667,4672.917,829.167},
+    [62]={14,-433.333,-4833.333,-3966.667,-6900.000},
+    [82]={14,3245.833,-1637.500,2916.667,-339.583},
+    [102]={14,4233.333,-262.500,452.083,-2545.833},
+    [122]={14,5441.667,-1508.333,-2366.667,-7000.000},
+    [142]={14,-975.000,-6225.000,-2033.333,-5533.333},
+    [162]={14,-218.750,-7118.750,-5875.000,-10475.000},
+    [182]={14,-3277.083,-8347.916,5341.667,1960.417},
+    [183]={14,1641.667,-4108.333,7133.333,3300.000},
+    [202]={14,533.333,-3166.667,-5966.667,-8433.333},
+    [242]={14,-1381.250,-3689.583,8491.666,6952.083},
+    [262]={14,2537.500,-945.834,-5958.334,-8281.250},
+    [282]={14,-316.667,-7416.667,8533.333,3800.000},
+    [302]={15,1722.917,-14.583,-7995.833,-9154.166},
+    [322]={14,-3680.601,-5083.206,2273.877,1338.461},
+    [342]={15,-713.591,-1504.216,-4569.241,-5096.846},
+    [363]={14,516.667,-527.083,-850.000,-1545.833},
+    [382]={14,2938.363,1880.030,10238.316,9532.587},
+    [383]={15,873.193,-86.182,1877.945,1237.841},
+    [466]={467,5539.583,375.000,1481.250,-1962.500},
+    [467]={467,12996.039,-4468.039,5821.359,-5821.359},
+    [468]={467,9475.000,4447.917,1935.417,-1416.667},
+    [474]={467,4225.000,-1275.000,-1947.917,-5614.583},
+    [476]={467,8845.833,3420.833,4408.333,791.667},
+    [478]={467,10295.833,4770.833,41.667,-3641.667},
+    [479]={467,7083.333,1683.333,-1000.000,-4600.000},
+    [480]={467,5483.333,-91.667,5456.250,1739.583},
+    [482]={467,6135.259,4829.009,-1473.954,-2344.788},
+    [486]={486,9217.152,-8534.246,10593.375,-1240.890},
+    [487]={486,8570.833,2806.250,4897.917,1054.167},
+    [489]={486,3627.083,-1981.250,5575.000,1835.417},
+    [491]={486,-1110.417,-6360.417,5516.667,2016.667},
+    [492]={486,-1397.917,-7443.750,3116.667,-914.583},
+    [493]={486,5443.750,-827.083,9427.083,5245.833},
+    [494]={486,6929.167,2572.917,7287.500,4383.333},
+    [496]={486,1841.667,-5270.833,10197.916,5456.250},
+    [497]={486,-600.000,-5593.750,7668.750,4339.583},
+    [502]={486,4329.167,1354.167,5716.667,3733.333},
+    [511]={486,1443.750,-1279.167,6502.083,4687.500},
+    [542]={486,2797.917,-879.167,10781.250,8329.166},
+    [870]={14,-1525.000,-4025.000,6145.833,4479.167},
+    [934]={15,-761.250,-1473.750,-7325.000,-7800.000},
+    [935]={15,-627.486,-1387.510,-7086.659,-7593.341},
+    [936]={15,-1145.000,-1400.000,-7480.000,-7650.000},
+    [937]={15,-660.005,-864.995,2948.830,2812.170},
+    [938]={14,-1905.330,-2473.100,-493.314,-874.371},
+    [980]={15,2133.200,-3199.800,6218.278,2666.500},
+    [981]={15,4266.600,-533.300,533.300,-2666.500},
+}
+
 A.MapSizes = {
     [5]={5287.5,3525}, [10]={5137.5,3425}, [12]={10133.3,6756.25}, [14]={36799.8,24533.2}, [15]={40741.2,27149.7}, [16]={2800,1866.67},
     [17]={3600,2400}, [18]={2487.5,1658.33}, [20]={3350,2233.33}, [21]={4518.75,3012.5}, [22]={4200,2800}, [23]={4300,2866.67},
@@ -309,7 +387,7 @@ local function addPoints(points, ids, method, kind, label)
             for area, coords in pairs(locations) do
                 local mapID, wYards, hYards = resolveAreaMap(area)
                 if mapID and type(coords) == "table" then
-                    for i = 1, #coords, math.max(1, math.ceil(#coords / 12)) do
+                    for i = 1, #coords do
                         local xy = coords[i]
                         if type(xy) == "table" and type(xy[1]) == "number" and type(xy[2]) == "number"
                             and xy[1] > 0 and xy[1] < 100 and xy[2] > 0 and xy[2] < 100 then
@@ -325,7 +403,7 @@ local function addPoints(points, ids, method, kind, label)
         if previous == #points and method == objectQuery and pf and pf.objects and pf.objects.data then
             local odata = pf.objects.data[id]
             if odata and type(odata.coords) == "table" then
-                for i = 1, #odata.coords, math.max(1, math.ceil(#odata.coords / 12)) do
+                for i = 1, #odata.coords do
                     local c = odata.coords[i]
                     if type(c) == "table" and type(c[1]) == "number" and type(c[2]) == "number" and type(c[3]) == "number" then
                         local mapID, wYards, hYards = resolveAreaMap(c[3])
@@ -338,11 +416,12 @@ local function addPoints(points, ids, method, kind, label)
                 end
             end
         end
-        local spawn = method == creatureQuery and (spawns[id] or (A.db and A.db.learnedSpawns and A.db.learnedSpawns[id]))
+        local learnedSpawn = A.db and A.db.learnedSpawns and A.db.learnedSpawns[id]
+        local spawn = method == creatureQuery and (spawns[id] or learnedSpawn)
         if previous == #points and spawn then
             local size = A.MapSizes[spawn[1]]
             points[#points + 1] = {map = spawn[1], floor = 0, x = spawn[2] / 100,
-                y = spawn[3] / 100, kind = kind, label = label,
+                y = spawn[3] / 100, kind = kind, label = label, learned = not spawns[id] and learnedSpawn and true or nil,
                 widthYards = size and size[1], heightYards = size and size[2]}
         end
         if previous == #points and method == objectQuery and objectSpawns[id] then
@@ -371,10 +450,12 @@ function A:GetPoints(questID)
             addPoints(points, {catalog[questID].finisher}, creatureQuery, "npc", quest.title)
         end
     else
-        for _, obj in ipairs(quest.objectives) do
+        for objIndex, obj in ipairs(quest.objectives) do
             if not obj.done then
+                local first = #points + 1
                 addPoints(points, obj.npcs, creatureQuery, "mob", obj.text)
                 addPoints(points, obj.objects, objectQuery, "object", obj.text)
+                for i = first, #points do points[i].objIndex = objIndex end
             end
         end
         local learnedObjs = self.db and self.db.learnedObjects and self.db.learnedObjects[questID]
@@ -391,6 +472,8 @@ function A:GetPoints(questID)
                         y = entry.y / 100,
                         kind = "object",
                         static = true,
+                        learned = true,
+                        objIndex = objIdx,
                         label = entry.name or (obj and obj.text) or quest.title,
                         widthYards = size and size[1],
                         heightYards = size and size[2],
@@ -406,48 +489,6 @@ end
 -- Built-in Questie-style Available Quests & Quest Hubs catalog by GetCurrentMapAreaID()
 -- Format per entry: { questID, questLevel, minLevel, faction ("A"/"H"/nil), xPct, yPct, titleRu, giverRu, isDaily }
 local availableQuestsByMap = {
-    -- Sirus Custom Zones (Norderon 954, Gilneas 956/962, Lost Island 898, Tel'Abim 972, Tol'Garod 946, Quel'Danas 500, Dalaran 505)
-    [954] = {
-        { 26050, 2, 1, "A", 51.2, 31.5, "Призыв к оружию в Нордероне", "Хранитель Таэдрис", false },
-        { 26051, 3, 1, "A", 51.2, 31.5, "Усмирение духов леса", "Хранитель Таэдрис", false },
-        { 26054, 3, 1, "A", 51.2, 31.5, "Естественные враги", "Следопыт Аэлин", false },
-        { 26060, 5, 3, "A", 48.4, 36.2, "Тень над руинами", "Часовой Лираэль", false },
-        { 26072, 8, 5, "A", 44.6, 42.8, "Очищение источников", "Жрица Элуны Селана", false },
-        { 26085, 11, 8, "A", 39.5, 51.4, "Защита шпиля Рассвета", "Лорд Вальдрен", false },
-    },
-    [962] = {
-        { 26110, 2, 1, "A", 58.6, 48.2, "Оборона торговой площади", "Принц Лиам Седогрив", false },
-        { 26115, 5, 3, "A", 54.2, 53.8, "Ночной вой за стеной", "Лорд Годфри", false },
-        { 26128, 9, 6, "A", 46.8, 61.4, "Спасение выживших в Дубраве", "Генн Седогрив", false },
-    },
-    [898] = {
-        { 26201, 2, 1, nil, 49.5, 62.0, "Крушение у берегов острова", "Старший механик Гизмо", false },
-        { 26208, 5, 3, nil, 52.8, 49.4, "Припасы из обломков", "Торговец Скрудж", false },
-        { 26219, 9, 6, nil, 45.2, 37.6, "Секреты вулканической пещеры", "Барон Ревилгаз", false },
-    },
-    [972] = {
-        { 26305, 3, 1, nil, 53.4, 58.2, "Тропическая угроза Тель'Абима", "Старейшина Зулани", false },
-        { 26314, 7, 4, nil, 47.8, 44.6, "Золотые банановые рощи", "Торговец Рашид", false },
-    },
-    [946] = {
-        { 27001, 80, 80, "A", 58.4, 52.6, "Контракты Тол'Гарода: Зачистка", "Вербовщик Альянса", true },
-        { 27002, 80, 80, "A", 59.1, 51.8, "Патрулирование тюремного блока", "Капитан Авангарда", true },
-        { 27011, 80, 80, "H", 41.8, 47.4, "Контракты Тол'Гарода: Натиск", "Воевода Кор'крона", true },
-        { 27012, 80, 80, "H", 42.5, 48.2, "Подавление бунта узников", "Тёмный следопыт Вера", true },
-        { 27020, 80, 80, nil, 50.2, 38.6, "Охота на элитных стражей", "Искатель реликвий", true },
-    },
-    [500] = {
-        { 11532, 70, 70, nil, 47.4, 30.6, "Отвлечь внимание на Берегу Зелёных Жабр", "Капитан Терис Рассветное Пламя", true },
-        { 11537, 70, 70, nil, 47.8, 35.2, "Битва должна продолжаться", "Предвестник Инууро", true },
-        { 11546, 70, 70, nil, 50.4, 38.8, "Открытие портала Расколотого Солнца", "Экзарх Насуун", true },
-        { 11547, 70, 70, nil, 48.5, 40.2, "Знай свою линию крови", "Магистр Иластар", true },
-    },
-    [505] = {
-        { 28001, 80, 80, nil, 49.8, 48.2, "Испытание Чести / Поставки Джулии", "Джулия (У Фонтана)", true },
-        { 28002, 80, 80, nil, 49.4, 48.6, "Охота на Великих Чудовищ", "Лили (У Фонтана)", true },
-        { 28003, 80, 80, nil, 50.2, 48.0, "Приключения новичка и Категории", "Сирус (У Фонтана)", false },
-        { 13245, 80, 78, nil, 29.8, 75.6, "Время действовать (Героическое подземелье)", "Верховный маг Лан'далок", true },
-    },
     -- Classic Starter & Leveling Zones
     [31] = { -- Elwynn Forest
         { 783,  1, 1, "A", 48.2, 42.9, "Угроза изнутри", "Заместитель Уиллем", false },
@@ -604,73 +645,69 @@ local function getPlayerFactionCode()
     return nil
 end
 
+local externalAvailBuilt, externalAvailSource = false, nil
 local function buildExternalAvailableForMap(mapID)
-    if externalAvailCache[mapID] then return externalAvailCache[mapID] end
-    local list = {}
-    externalAvailCache[mapID] = list
-
-    if db and type(db.QuestPointers) == "table" then
-        for qid in pairs(db.QuestPointers) do
-            if type(qid) == "number" then
-                local started = query("QueryQuestSingle", qid, "startedBy")
-                local npcs = type(started) == "table" and started[1]
-                if type(npcs) == "table" and npcs[1] then
-                    local npcID = npcs[1]
-                    local sp = query(creatureQuery, npcID, "spawns")
+    local source = db or pf
+    if externalAvailSource ~= source then
+        externalAvailSource, externalAvailBuilt, externalAvailCache = source, false, {}
+    end
+    if not externalAvailBuilt then
+        externalAvailBuilt = true
+        local function add(area, entry)
+            local resolved = resolveAreaMap(area)
+            if not resolved then return end
+            local list = externalAvailCache[resolved]
+            if not list then list = {} externalAvailCache[resolved] = list end
+            list[#list + 1] = entry
+        end
+        if db and type(db.QuestPointers) == "table" then
+            for qid in pairs(db.QuestPointers) do
+                if type(qid) == "number" then
+                    local started = query("QueryQuestSingle", qid, "startedBy")
+                    local npcs = type(started) == "table" and started[1]
+                    local npcID = type(npcs) == "table" and npcs[1]
+                    local sp = npcID and query(creatureQuery, npcID, "spawns")
                     if type(sp) == "table" then
+                        local pre = query("QueryQuestSingle", qid, "preQuestSingle")
+                        local preGroup = not pre and query("QueryQuestSingle", qid, "preQuestGroup") or nil
+                        local name = query("QueryQuestSingle", qid, "name") or ("Задание #" .. qid)
+                        local level = tonumber(query("QueryQuestSingle", qid, "questLevel")) or 1
+                        local minLevel = tonumber(query("QueryQuestSingle", qid, "requiredLevel")) or 1
+                        local giver = query(creatureQuery, npcID, "name") or "Квестодатель"
                         for area, coords in pairs(sp) do
-                            local resolvedMap = resolveAreaMap(area)
-                            if resolvedMap == mapID and type(coords) == "table" and type(coords[1]) == "table" then
-                                local name = query("QueryQuestSingle", qid, "name") or ("Задание #" .. qid)
-                                local qLvl = tonumber(query("QueryQuestSingle", qid, "questLevel")) or 1
-                                local minLvl = tonumber(query("QueryQuestSingle", qid, "requiredLevel")) or 1
-                                local pre = query("QueryQuestSingle", qid, "preQuestSingle")
-                                local giverName = query(creatureQuery, npcID, "name") or "Квестодатель"
-                                list[#list + 1] = {
-                                    id = qid,
-                                    level = math.max(1, qLvl),
-                                    minLevel = math.max(1, minLvl),
-                                    x = coords[1][1],
-                                    y = coords[1][2],
-                                    title = name,
-                                    giver = giverName,
-                                    pre = type(pre) == "table" and pre[1] or nil,
-                                }
-                                break
+                            if type(coords) == "table" and type(coords[1]) == "table" then
+                                add(area, {id=qid, level=math.max(1, level), minLevel=math.max(1, minLevel),
+                                    x=coords[1][1], y=coords[1][2], title=name, giver=giver,
+                                    pre=pre, preGroup=preGroup})
+                            end
+                        end
+                    end
+                end
+            end
+        elseif pf and pf.quests and pf.quests.data and pf.units and pf.units.data then
+            for qid, qdata in pairs(pf.quests.data) do
+                if type(qid) == "number" and type(qdata) == "table" and qdata.start and type(qdata.start.U) == "table" then
+                    local npcID = qdata.start.U[1]
+                    local udata = npcID and pf.units.data[npcID]
+                    if udata and type(udata.coords) == "table" then
+                        local seen = {}
+                        for _, c in ipairs(udata.coords) do
+                            local map = type(c) == "table" and resolveAreaMap(c[3])
+                            if map and not seen[map] then
+                                seen[map] = true
+                                local qLoc = pf.quests.loc and pf.quests.loc[qid]
+                                local uLoc = pf.units.loc and pf.units.loc[npcID]
+                                add(c[3], {id=qid, level=tonumber(qdata.lvl) or 1, minLevel=tonumber(qdata.min) or 1,
+                                    x=c[1], y=c[2], title=(type(qLoc) == "table" and qLoc.T) or ("Задание #" .. qid),
+                                    giver=uLoc or "Квестодатель", pre=type(qdata.pre) == "table" and qdata.pre[1] or nil})
                             end
                         end
                     end
                 end
             end
         end
-    elseif pf and pf.quests and pf.quests.data and pf.units and pf.units.data then
-        for qid, qdata in pairs(pf.quests.data) do
-            if type(qid) == "number" and type(qdata) == "table" and qdata.start and type(qdata.start.U) == "table" then
-                local npcID = qdata.start.U[1]
-                local udata = npcID and pf.units.data[npcID]
-                if udata and type(udata.coords) == "table" then
-                    for _, c in ipairs(udata.coords) do
-                        if type(c) == "table" and resolveAreaMap(c[3]) == mapID then
-                            local qLoc = pf.quests.loc and pf.quests.loc[qid]
-                            local uLoc = pf.units.loc and pf.units.loc[npcID]
-                            list[#list + 1] = {
-                                id = qid,
-                                level = tonumber(qdata.lvl) or 1,
-                                minLevel = tonumber(qdata.min) or 1,
-                                x = c[1],
-                                y = c[2],
-                                title = (type(qLoc) == "table" and qLoc.T) or ("Задание #" .. qid),
-                                giver = uLoc or "Квестодатель",
-                                pre = type(qdata.pre) == "table" and qdata.pre[1] or nil,
-                            }
-                            break
-                        end
-                    end
-                end
-            end
-        end
     end
-    return list
+    return externalAvailCache[mapID] or {}
 end
 
 function A:GetAvailableQuests(mapID, floor)
@@ -681,30 +718,46 @@ function A:GetAvailableQuests(mapID, floor)
     local showAll = self.db and self.db.showAllAvailableLevels
     local seenIDs, seenTitles = {}, {}
 
-    local function consider(qid, lvl, minLvl, fac, xPct, yPct, title, giver, isDaily, preQuest)
+    local function consider(qid, lvl, minLvl, fac, xPct, yPct, title, giver, isDaily, preQuest, source, preGroup)
         if type(xPct) ~= "number" or type(yPct) ~= "number" or xPct <= 0 or xPct >= 100 or yPct <= 0 or yPct >= 100 then
             return
         end
         if fac and pFac and fac ~= pFac then return end
-        if qid and qid > 0 then
+        qid = tonumber(qid) or 0
+        if title and self.byTitle and self.byTitle[title] then return end
+        if qid > 0 then
             if seenIDs[qid] then return end
             if self.IsQuestCompletedOrActive and self:IsQuestCompletedOrActive(qid) then return end
-        elseif title and self.byTitle and self.byTitle[title] then
-            return
         end
-        if preQuest and type(_G.IsQuestCompleted) == "function" then
-            local okP, preDone = pcall(_G.IsQuestCompleted, preQuest)
-            if okP and not preDone then return end
+        local function completed(id)
+            if self.completedQuests and self.completedQuests[id] then return true end
+            if type(_G.IsQuestCompleted) ~= "function" then return nil end
+            local ok, done = pcall(_G.IsQuestCompleted, id)
+            if not ok or done == nil then return nil end
+            return done ~= false and done ~= 0
+        end
+        if type(preQuest) == "number" then preQuest = {preQuest} end
+        if type(preQuest) == "table" and #preQuest > 0 then
+            local anyDone, unknown = false, false
+            for _, id in ipairs(preQuest) do
+                local done = completed(id)
+                if done then anyDone = true elseif done == nil then unknown = true end
+            end
+            if not anyDone and not unknown then return end
+        elseif type(preGroup) == "table" then
+            for _, id in ipairs(preGroup) do
+                if completed(id) == false then return end
+            end
         end
         local reqMin = tonumber(minLvl) or 1
         local qLvl = tonumber(lvl) or reqMin
         if not showAll then
-            if pLevel + 4 < reqMin then return end
+            if pLevel < reqMin then return end
             if not isDaily and pLevel - qLvl > 12 then return end
         end
         if qid and qid > 0 then seenIDs[qid] = true end
         if title then
-            if seenTitles[title] and (not qid or qid == 0) then return end
+            if seenTitles[title] then return end
             seenTitles[title] = true
         end
         out[#out + 1] = {
@@ -719,29 +772,35 @@ function A:GetAvailableQuests(mapID, floor)
             title = title or "Доступное задание",
             giver = giver or "Квестодатель",
             daily = isDaily and true or false,
+            source = source,
             label = string.format("! %s (%s)", title or "Задание", giver or "NPC"),
         }
     end
 
+    local builtin = availableQuestsByMap[mapID]
+    local external = buildExternalAvailableForMap(mapID)
+    local externalByID = {}
+    for _, ext in ipairs(external) do externalByID[ext.id] = ext end
     -- 1. Live-learned quest givers from player interactions in Sirus
     local learned = self.db and self.db.learnedAvailable and self.db.learnedAvailable[mapID]
     if type(learned) == "table" then
         for _, item in ipairs(learned) do
-            consider(item.id, item.level, 1, nil, item.x, item.y, item.title, item.giver, item.daily, nil)
+            local ext = externalByID[item.id]
+            consider((item.id and item.id > 0) and item.id or nil, item.level, 1, nil, item.x, item.y, item.title, item.giver, item.daily, ext and ext.pre, "learned", ext and ext.preGroup)
         end
     end
 
     -- 2. Built-in Sirus + Classic/TBC/WotLK Quest Hubs catalog
-    local builtin = availableQuestsByMap[mapID]
     if builtin then
         for _, r in ipairs(builtin) do
-            consider(r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], nil)
+            local ext = externalByID[r[1]]
+            consider(r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], ext and ext.pre, "builtin", ext and ext.preGroup)
         end
     end
 
     -- 3. Optional QuestieDB / pfDB runtime bridge if installed
-    for _, ext in ipairs(buildExternalAvailableForMap(mapID)) do
-        consider(ext.id, ext.level, ext.minLevel, nil, ext.x, ext.y, ext.title, ext.giver, false, ext.pre)
+    for _, ext in ipairs(external) do
+        consider(ext.id, ext.level, ext.minLevel, nil, ext.x, ext.y, ext.title, ext.giver, false, ext.pre, "external", ext.preGroup)
     end
 
     table.sort(out, function(a, b)
@@ -750,4 +809,81 @@ function A:GetAvailableQuests(mapID, floor)
         return (a.title or "") < (b.title or "")
     end)
     return out
+end
+
+local recommendationZoneNames = {
+    [5]="Дуротар", [10]="Мулгор", [12]="Степи", [21]="Тирисфальские леса",
+    [28]="Дун Морог", [31]="Элвиннский лес", [35]="Сумеречный лес", [36]="Лок Модан",
+    [37]="Красногорье", [38]="Тернистая долина", [40]="Западный Край", [42]="Тельдрассил",
+    [162]="Танарис", [463]="Леса Вечной Песни", [465]="Остров Лазурной Дымки",
+    [466]="Полуостров Адского Пламени", [468]="Зангартопь", [478]="Награнд",
+    [487]="Борейская тундра", [489]="Драконий Погост", [491]="Седые холмы",
+    [492]="Ревущий фьорд", [493]="Ледяная Корона", [494]="Низина Шолазар",
+    [496]="Грозовая Гряда", [497]="Зул'Драк", [500]="Остров Кель'Данас", [505]="Даларан",
+    [898]="Затерянный остров", [946]="Тол'Гарод", [954]="Нордерон", [962]="Гилнеас", [972]="Тел'Абим",
+}
+
+-- These are level-matched leads; the server remains authoritative about availability.
+function A:GetLevelingRecommendations()
+    if self.EnsureLivePlayerZone then self:EnsureLivePlayerZone() end
+    local map = GetCurrentMapAreaID and GetCurrentMapAreaID()
+    local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
+    local x, y
+    if GetPlayerMapPosition then x, y = GetPlayerMapPosition("player") end
+    local level = UnitLevel and tonumber(UnitLevel("player"))
+    if not level or level >= 80 or not map or floor ~= 0 or not x or not y or (x == 0 and y == 0) then return {} end
+    local result, maps = {}, {[map] = true}
+    buildExternalAvailableForMap(map)
+    for zone in pairs(availableQuestsByMap) do maps[zone] = true end
+    for zone in pairs(externalAvailCache) do maps[zone] = true end
+    for zone in pairs(self.db and self.db.learnedAvailable or {}) do maps[tonumber(zone) or zone] = true end
+    for zone in pairs(maps) do
+    for _, q in ipairs(self:GetAvailableQuests(zone, 0)) do
+        -- shortcut: only known arena quests are covered without client tags, expand with verified Sirus data.
+        local group = q.id == 9962 or q.id == 12932
+        if not group and type(GetQuestTagInfo) == "function" then
+            local ok, tag = pcall(GetQuestTagInfo, q.id)
+            group = ok and (tag == 1 or tag == 62 or tag == 81 or tag == 85 or tag == 88 or tag == 89)
+        end
+        if q.id and q.id > 0 and not group and not q.daily and q.minLevel <= level and q.level >= level - 3 and q.level <= level + 2 then
+            q.map = q.map or zone
+            q.otherZone = zone ~= map
+            q.zoneName = recommendationZoneNames[zone] or ("Локация " .. tostring(zone))
+            q.distance = not q.otherZone and self.PointDistance and self:PointDistance(q) or nil
+            local from, to = self.ContinentMapBounds[map], self.ContinentMapBounds[zone]
+            if q.otherZone and from and to and from[1] == to[1] and q.x and q.y then
+                local dx = (to[2] + q.x * (to[3] - to[2])) - (from[2] + x * (from[3] - from[2]))
+                local dy = (to[4] + q.y * (to[5] - to[4])) - (from[4] + y * (from[5] - from[4]))
+                q.distance = math.sqrt(dx * dx + dy * dy)
+            end
+            result[#result + 1] = q
+        end
+    end
+    end
+    -- shortcut: shared giver and coordinates approximate a quest cluster without objective data.
+    local clusters = {}
+    for _, q in ipairs(result) do
+        if q.giver and q.giver ~= "" and q.giver ~= "Квестодатель" and q.x and q.y then
+            q.clusterKey = q.map .. "|" .. q.giver .. "|" .. q.x .. "|" .. q.y
+            clusters[q.clusterKey] = (clusters[q.clusterKey] or 0) + 1
+        end
+    end
+    for _, q in ipairs(result) do q.nearby = q.clusterKey and clusters[q.clusterKey] - 1 or 0 end
+    table.sort(result, function(a, b)
+        local da = math.abs(a.level - level) + math.min((a.distance or 6000) / 2000, 8) * 0.6 - math.min(a.nearby, 2) * 0.5
+        local db = math.abs(b.level - level) + math.min((b.distance or 6000) / 2000, 8) * 0.6 - math.min(b.nearby, 2) * 0.5
+        if da ~= db then return da < db end
+        local distanceA, distanceB = a.distance or math.huge, b.distance or math.huge
+        if distanceA ~= distanceB then return distanceA < distanceB end
+        return a.title < b.title
+    end)
+    local unique, seen = {}, {}
+    for _, q in ipairs(result) do
+        if not seen[q.id] then
+            seen[q.id] = true
+            unique[#unique + 1] = q
+            if #unique == 3 then break end
+        end
+    end
+    return unique
 end

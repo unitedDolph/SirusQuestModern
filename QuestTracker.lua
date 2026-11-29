@@ -1,12 +1,20 @@
 local A = SirusQuestModern
 local U = A.UI
-local panel, scroll, content, counter, soloBtn, nativeSoloBadge, grip, minimized
+local panel, scroll, content, counter, soloBtn, nativeSoloBadge, grip, minimized, headerBg
 local nativeTrackerSuppressed = false
 local rows, used = {}, 0
 local CHECK_ICON = "|TInterface\\Buttons\\UI-CheckBox-Check:13:13:0:-1|t "
 
 local function onRow(button, mouse)
-    if button.zone then
+    if button.recommendation then
+        local q = button.recommendation
+        if A.SetCustomWaypoint then A:SetCustomWaypoint(q.map, 0, q.x, q.y, q.label, true) end
+        if q.otherZone and A.OpenMap then
+            A:OpenMap()
+            if SetMapByID then SetMapByID(q.map) end
+            if A.RefreshMap then A:RefreshMap() end
+        end
+    elseif button.zone then
         A.db.collapsed[button.zone] = not A.db.collapsed[button.zone] or nil
         A:RefreshTracker()
     elseif button.quest then
@@ -31,9 +39,19 @@ local function onRow(button, mouse)
             pcall(QuestLogPushQuest, q.logIndex)
             return
         end
-        A:SelectQuest(button.quest)
-        if mouse == "RightButton" and A.db.map then
-            A:OpenMap()
+        if mouse == "MiddleButton" then
+            A.db.targetQuests[button.quest] = not A.db.targetQuests[button.quest] or nil
+            A:RefreshTracker()
+            if A.RefreshMap then A:RefreshMap() end
+            return
+        end
+        local questID, objective = button.quest, button.objective
+        A:SelectQuest(questID)
+        if mouse == "LeftButton" and objective and A.FocusQuestObjective then
+            A:FocusQuestObjective(questID, objective)
+        end
+        if mouse == "RightButton" then
+            if A.ShowSelectedQuestZone then A:ShowSelectedQuestZone() else A:OpenMap() end
         end
     end
 end
@@ -64,10 +82,23 @@ local function row()
     local b = rows[used]
     if not b then
         b = CreateFrame("Button", nil, content)
-        b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        b:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
         b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
         b:SetScript("OnClick", onRow)
         b:SetScript("OnEnter", function(self)
+            if self.recommendation and GameTooltip then
+                local q = self.recommendation
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(q.title, 0.98, 0.88, 0.48)
+                if q.otherZone then GameTooltip:AddLine(q.zoneName, 0.70, 0.85, 1, true) end
+                GameTooltip:AddLine(q.giver .. string.format(" (%.1f, %.1f)", q.x * 100, q.y * 100), 0.88, 0.90, 0.94, true)
+                GameTooltip:AddLine("По уровню и близости. Условия у NPC могут отличаться.", 0.70, 0.75, 0.82, true)
+                GameTooltip:AddLine("Сложность неизвестна: возможность пройти в одиночку не подтверждена.", 0.95, 0.75, 0.35, true)
+                GameTooltip:AddLine("Нажмите, чтобы проложить путь к квестодателю.", 0.58, 0.82, 0.65, true)
+                GameTooltip:Show()
+                return
+            end
             if not GameTooltip or not self.quest then return end
             local q = A.byID[self.quest]
             if not q then return end
@@ -85,7 +116,7 @@ local function row()
                 GameTooltip:AddLine("В группе на задании: " .. table.concat(q.partyNames, ", "), 0.45, 0.84, 1.00, true)
             end
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("ЛКМ: выбрать | ПКМ: карта | Ctrl+ЛКМ: журнал | Alt+ЛКМ: группе", 0.58, 0.64, 0.72, true)
+            GameTooltip:AddLine("ЛКМ: выбрать | ПКМ: карта | Средняя кнопка: в Таргет / убрать | Ctrl: журнал | Alt: группе", 0.58, 0.64, 0.72, true)
             GameTooltip:Show()
         end)
         b:SetScript("OnLeave", function()
@@ -138,7 +169,7 @@ end
 
 local function line(y, text, kind, id, zone, complete, obj)
     local b = row()
-    b.quest, b.zone = id, zone
+    b.quest, b.zone, b.objective, b.recommendation = id, zone, kind == "objective" and obj or nil, kind == "recommendation" and obj or nil
     local indent = kind == "quest" and 32 or (kind == "objective" and 24 or 8)
     b.text:SetFontObject(kind == "objective" and GameFontHighlightSmall or GameFontNormal)
     if zone then
@@ -166,7 +197,7 @@ local function line(y, text, kind, id, zone, complete, obj)
     if kind == "quest" and id and A.byID[id] then
         local q = A.byID[id]
         local isSolo = A.db and A.db.soloQuest == id
-        b.numBtn.label:SetText(q.complete and "?" or tostring(q.poiNum or q.num or ""))
+        b.numBtn.label:SetText(tostring(q.poiNum or q.num or "?"))
         styleNumBadge(b.numBtn, isSolo, id == A.selected, q.complete)
         b.numBtn:Show()
     else
@@ -218,7 +249,7 @@ local function makePanel()
         end
     end)
 
-    local headerBg = header:CreateTexture(nil, "BACKGROUND")
+    headerBg = header:CreateTexture(nil, "BACKGROUND")
     headerBg:SetAllPoints()
     headerBg:SetTexture(0.11, 0.09, 0.05, 0.45)
 
@@ -253,16 +284,16 @@ local function makePanel()
     end, 20)
     settings:SetPoint("RIGHT", minBtn, "LEFT", -3, 0)
 
-    local map = U.Button(header, "Карта", 46, function()
-        if A.OpenMap then A:OpenMap() end
+    local recommendations = U.Button(header, "Совет", 46, function()
+        A.db.collapsed["Рекомендации"] = not A.db.collapsed["Рекомендации"] or nil
+        A:RefreshTracker()
     end, 20)
-    map:SetPoint("RIGHT", settings, "LEFT", -3, 0)
-    panel.mapButton = map
+    recommendations:SetPoint("RIGHT", settings, "LEFT", -3, 0)
 
     soloBtn = U.Button(header, "Все", 34, function()
         if A.ClearSoloMinimap then A:ClearSoloMinimap() end
     end, 20)
-    soloBtn:SetPoint("RIGHT", map, "LEFT", -3, 0)
+    soloBtn:SetPoint("RIGHT", recommendations, "LEFT", -3, 0)
     soloBtn:SetActive(true)
     soloBtn:Hide()
 
@@ -334,6 +365,13 @@ local function syncNativeTrackerVisibility(hideNative)
     end
 end
 
+local function setTextAlpha(frame, alpha)
+    for _, region in ipairs({frame:GetRegions()}) do
+        if region:GetObjectType() == "FontString" then region:SetAlpha(alpha) end
+    end
+    for _, child in ipairs({frame:GetChildren()}) do setTextAlpha(child, alpha) end
+end
+
 function A:RefreshTracker()
     if not self.db or not self.db.tracker then
         syncNativeTrackerVisibility(false)
@@ -358,11 +396,10 @@ function A:RefreshTracker()
     panel:SetPoint("TOPLEFT", UIParent, "TOPLEFT", self.db.x, self.db.y)
     panel:SetSize(self.db.width, minimized and 36 or self.db.height)
     panel:Show()
-    if (firstShow or wasHidden) and U.FadeIn then
-        U.FadeIn(panel, self.db.alpha)
-    else
-        panel:SetAlpha(self.db.alpha)
-    end
+    panel:SetAlpha(1)
+    local bg = U.GetTheme().bg
+    panel:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] * self.db.trackerWindowAlpha)
+    headerBg:SetAlpha(self.db.trackerWindowAlpha)
     if grip then
         if self.db.locked or minimized then grip:Hide() else grip:Show() end
     end
@@ -373,29 +410,49 @@ function A:RefreshTracker()
             soloBtn:Hide()
         end
     end
-    if self.db.map then panel.mapButton:Enable() else panel.mapButton:Disable() end
     if minimized then
         scroll:Hide()
         counter:SetText("(" .. #self.quests .. ")")
+        setTextAlpha(panel, self.db.trackerTextAlpha)
         return
     end
     scroll:Show()
     content:SetWidth(self.db.width - 8)
-    local groups, order, visible = {}, {}, 0
+    local groups, order, visible = { ["Таргет"] = {}, ["Активные"] = {} }, { "Таргет", "Активные" }, 0
+    local distances = {}
     for _, q in ipairs(self.quests) do
-        if not (self.db.hideComplete and q.complete) then
-            local zone = q.zone or "Другие задания"
-            if not groups[zone] then
-                groups[zone] = {}
-                order[#order + 1] = zone
-            end
-            table.insert(groups[zone], q)
-            visible = visible + 1
-        end
+        local group = self.db.targetQuests[q.id] and "Таргет" or "Активные"
+        table.insert(groups[group], q)
+        distances[q.id] = self.QuestDistance and self:QuestDistance(q.id) or nil
+        visible = visible + 1
+    end
+    for _, group in pairs(groups) do
+        table.sort(group, function(a, b)
+            local da, db = distances[a.id], distances[b.id]
+            if da and db and da ~= db then return da < db end
+            if da and not db then return true end
+            if db and not da then return false end
+            return (a.title or "") < (b.title or "")
+        end)
     end
     used = 0
     local y = 0
     counter:SetText(visible .. "/25")
+    local folded = self.db.collapsed["Рекомендации"]
+    y = line(y, (folded and "[+] " or "[-] ") .. "Рекомендации", "zone", nil, "Рекомендации")
+    if not folded then
+        local recommendations = self.GetLevelingRecommendations and self:GetLevelingRecommendations() or {}
+        if #recommendations == 0 then
+            y = line(y, "Нет подходящих известных заданий.", "objective")
+        else
+            for _, q in ipairs(recommendations) do
+                y = line(y, "! [" .. q.level .. "] " .. q.title, "recommendation", nil, nil, false, q)
+                local reason = q.otherZone and ("Другая зона: " .. q.zoneName) or (q.nearby > 0 and "Есть другие задания у NPC" or "По уровню и близости")
+                y = line(y, reason .. " · сложность неизвестна", "objective")
+            end
+        end
+        y = y + 4
+    end
     for _, zone in ipairs(order) do
         local folded = self.db.collapsed[zone]
         local quests = groups[zone]
@@ -418,9 +475,10 @@ function A:RefreshTracker()
         y = y + 4
     end
     if visible == 0 then
-        y = line(y, #self.quests == 0 and "В журнале пока нет активных заданий." or "Все завершённые задания скрыты фильтром.", "objective")
+        y = line(y, "В журнале пока нет активных заданий.", "objective")
     end
     for i = used + 1, #rows do rows[i]:Hide() end
     content:SetHeight(math.max(1, y))
+    setTextAlpha(panel, self.db.trackerTextAlpha)
     scroll:SetVerticalScroll(math.min(scroll:GetVerticalScroll(), math.max(0, y - scroll:GetHeight())))
 end

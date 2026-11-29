@@ -30,7 +30,13 @@ local function remaining(unit)
     local kind = tonumber(guid:sub(5, 5), 16) % 8
     if kind ~= 3 and kind ~= 5 then return end
     if isUnitDead(unit) then return end
-    return A:MatchNPC(tonumber(guid:sub(6, 12), 16), UnitName(unit), unit)
+    local id = tonumber(guid:sub(6, 12), 16)
+    local amount = A:MatchNPC(id, UnitName(unit), unit)
+    local single = false
+    for _, entry in ipairs((A.npcQuests and A.npcQuests[id]) or {}) do
+        if entry.objective and entry.objective.total == 1 and not entry.objective.done then single = true break end
+    end
+    return amount, single
 end
 
 local function clear(key)
@@ -58,7 +64,7 @@ local function hasExternalPlateQuestIcon(base)
     return false
 end
 
-local function show(key, host, texture, amount, base)
+local function show(key, host, texture, amount, base, single)
     if not host or not amount then return clear(key) end
     local marker = markers[host]
     if active[key] ~= marker then clear(key) end
@@ -134,7 +140,7 @@ local function show(key, host, texture, amount, base)
         else
             marker.count:SetPoint("BOTTOMLEFT", host, "TOPRIGHT", 2, 1)
         end
-        marker.count:SetText(amount)
+        marker.count:SetText(single and "★" or amount)
         marker.count:Show()
     else
         marker.count:Hide()
@@ -172,19 +178,20 @@ end
 local function updateUnit(unit)
     local base = api.GetNamePlateForUnit(unit)
     if not base or base.namePlateUnitToken ~= unit or not base:IsVisible() then return clear(unit) end
-    local amount = remaining(unit)
+    local amount, single = remaining(unit)
     if not amount then return clear(unit) end
     local bar, abort = findHealthBar(base, unit)
     if abort then return clear(unit) end
-    show(unit, bar or base, bar and bar:GetStatusBarTexture(), amount, base)
+    show(unit, bar or base, bar and bar:GetStatusBarTexture(), amount, base, single)
 end
 
 -- On classic 3.3.5 mode without C_NamePlate tokens, an anonymous plate has no unit token.
 -- Only bind when native mouseover highlight or raid target mark proves identity unambiguously.
 local function scanLegacy()
-    local hover = remaining("mouseover")
+    local hover, hoverSingle = remaining("mouseover")
     local raid = GetRaidTargetIndex("target")
-    local target = raid and remaining("target")
+    local target, targetSingle
+    if raid then target, targetSingle = remaining("target") end
     local hoverBar, targetBar, hoverMatches, targetMatches = nil, nil, 0, 0
     if hover or target then
         local hoverName = hover and UnitName("mouseover")
@@ -215,8 +222,8 @@ local function scanLegacy()
     end
     if hoverMatches ~= 1 then hoverBar = nil end
     if targetMatches ~= 1 or targetBar == hoverBar then targetBar = nil end
-    show("target", targetBar, targetBar and targetBar:GetStatusBarTexture(), target)
-    show("mouseover", hoverBar, hoverBar and hoverBar:GetStatusBarTexture(), hover)
+    show("target", targetBar, targetBar and targetBar:GetStatusBarTexture(), target, nil, targetSingle)
+    show("mouseover", hoverBar, hoverBar and hoverBar:GetStatusBarTexture(), hover, nil, hoverSingle)
 end
 
 local function tick(frame, elapsed)

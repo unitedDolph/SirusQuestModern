@@ -179,6 +179,8 @@ end
 
 function A:ScanQuests()
     if self.PrepareQuestDatabase then self:PrepareQuestDatabase() end
+    local previous = {}
+    for id, quest in pairs(self.byID or {}) do previous[id] = quest end
     local quests = wipeTable(self.quests or {})
     local byID = wipeTable(self.byID or {})
     local byTitle = wipeTable(self.byTitle or {})
@@ -191,10 +193,8 @@ function A:ScanQuests()
         return
     end
 
-    -- Expand collapsed QuestLog zone headers when the stock QuestLogFrame is closed
-    -- so GetNumQuestLogEntries() exposes 100% of active quests across all zones.
-    local logOpen = _G.QuestLogFrame and _G.QuestLogFrame.IsShown and _G.QuestLogFrame:IsShown()
-    if not logOpen and type(ExpandQuestHeader) == "function" then
+    -- Collapsed headers hide quests from the log API, including completed quests.
+    if type(ExpandQuestHeader) == "function" then
         local initialEntries = tonumber(GetNumQuestLogEntries()) or 0
         local hadCollapsed = false
         for idx = initialEntries, 1, -1 do
@@ -237,6 +237,13 @@ function A:ScanQuests()
             if selID and selID > 0 then questID = selID end
         end
         if not questID or questID <= 0 or byID[questID] then return end
+        for _, entries in pairs((self.db and self.db.learnedAvailable) or {}) do
+            for _, entry in ipairs(entries) do
+                if entry.title == title and (not entry.id or entry.id == 0) then
+                    entry.id = questID
+                end
+            end
+        end
 
         local objectives, usedSel = readLeaderboards(i)
         if usedSel then touchedSelection = true end
@@ -317,6 +324,17 @@ function A:ScanQuests()
             partyCount = partyCount,
             partyNames = partyNames,
         }
+        local old = previous[questID]
+        if old and old.complete == complete and old.failed == failed and #old.objectives == #objectives then
+            local unchanged = true
+            for n, obj in ipairs(objectives) do
+                if old.objectives[n].text ~= obj.text or old.objectives[n].done ~= obj.done then
+                    unchanged = false
+                    break
+                end
+            end
+            if unchanged and type(old.remotePOI) == "table" then quest.remotePOI = old.remotePOI end
+        end
         if self.ResolveObjectives then self:ResolveObjectives(quest) end
         self:ApplyLearnedObjectives(quest)
         quests[#quests + 1] = quest
@@ -449,6 +467,8 @@ function A:InspectUnitQuestTooltip(unit, npcID)
                                     self.db.learnedNPCs[quest.id][obj.index][npcID] = isKill and true or false
                                 end
                                 self:RecordObservedSpawn(npcID, quest)
+                                local spawn = self.db and self.db.learnedSpawns[npcID]
+                                if spawn and self.ShareDiscovery then self:ShareDiscovery("N", quest.id, obj.index, npcID, isKill and 1 or 0, spawn[1], spawn[2], spawn[3]) end
                                 matchedAny = true
                             end
                         end
@@ -481,7 +501,7 @@ function A:RecordStaticObject(quest, objIndex, objectName)
         self.db.learnedObjects[quest.id] = list
     end
     for _, existing in ipairs(list) do
-        if existing.map == map and (existing.floor or 0) == floor
+        if existing.objIndex == objIndex and existing.map == map and (existing.floor or 0) == floor
             and math.abs(existing.x - px) < 1.2 and math.abs(existing.y - py) < 1.2 then
             return
         end
@@ -494,6 +514,7 @@ function A:RecordStaticObject(quest, objIndex, objectName)
         objIndex = objIndex,
         name = objectName,
     }
+    if self.ShareDiscovery then self:ShareDiscovery("O", quest.id, objIndex, map, floor, px, py, objectName or "") end
     quest.points = nil
     if self.RefreshMap then self:RefreshMap() end
     if self.RefreshMinimapPins then self:RefreshMinimapPins() end

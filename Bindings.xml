@@ -1,0 +1,12 @@
+<Bindings>
+    <Binding name="SQM_DIALOGUE_ADVANCE" header="SIRUSQUESTMODERN">SirusQuestModern:DialogueAdvance()</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE1">SirusQuestModern:DialogueSelect(1)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE2">SirusQuestModern:DialogueSelect(2)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE3">SirusQuestModern:DialogueSelect(3)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE4">SirusQuestModern:DialogueSelect(4)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE5">SirusQuestModern:DialogueSelect(5)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE6">SirusQuestModern:DialogueSelect(6)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE7">SirusQuestModern:DialogueSelect(7)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE8">SirusQuestModern:DialogueSelect(8)</Binding>
+    <Binding name="SQM_DIALOGUE_CHOICE9">SirusQuestModern:DialogueSelect(9)</Binding>
+</Bindings>

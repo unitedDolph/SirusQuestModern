@@ -100,6 +100,30 @@ local function resolveZoneSize(mapID, floor)
     return nil
 end
 
+-- Distances are comparable only on the player's current map and floor.
+function A:PointDistance(p)
+    if not p or not GetCurrentMapAreaID or not GetPlayerMapPosition then return nil end
+    if self.EnsureLivePlayerZone then self:EnsureLivePlayerZone() end
+    local map = GetCurrentMapAreaID()
+    local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
+    if map ~= p.map or floor ~= (p.floor or 0) then return nil end
+    if floor > 0 and (not GetPlayerDungeonMapLevel or GetPlayerDungeonMapLevel() ~= floor) then return nil end
+    local x, y = GetPlayerMapPosition("player")
+    if not self:ValidMapPosition(x, y) then return nil end
+    local size = resolveZoneSize(map, floor)
+    local w, h = size and size[1] or 1002, size and size[2] or 668
+    return math.sqrt(((p.x - x) * w)^2 + ((p.y - y) * h)^2)
+end
+
+function A:QuestDistance(id)
+    local best
+    for _, p in ipairs(self:MapPoints(id)) do
+        local d = self:PointDistance(p)
+        if d and (not best or d < best) then best = d end
+    end
+    return best
+end
+
 local function update()
     if panel then
         local mapOpen = (_G.WorldMapFrame and _G.WorldMapFrame.IsVisible and _G.WorldMapFrame:IsVisible())
@@ -123,10 +147,21 @@ local function update()
     local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
     local mapID = GetCurrentMapAreaID and GetCurrentMapAreaID()
     if mapID ~= p.map or floor ~= (p.floor or 0) then
-        arrowWidget:SetColor(0.75, 0.68, 0.42, 0.55)
-        arrowWidget:SetAngle(0)
+        local from = floor == 0 and A.ContinentMapBounds and A.ContinentMapBounds[mapID]
+        local to = (p.floor or 0) == 0 and A.ContinentMapBounds and A.ContinentMapBounds[p.map]
+        local x, y = GetPlayerMapPosition("player")
+        if from and to and from[1] == to[1] and A:ValidMapPosition(x, y) then
+            local dx = ((to[2] + p.x * (to[3] - to[2])) - (from[2] + x * (from[3] - from[2]))) * (from[3] < from[2] and -1 or 1)
+            local dy = ((to[4] + p.y * (to[5] - to[4])) - (from[4] + y * (from[5] - from[4]))) * (from[5] < from[4] and -1 or 1)
+            arrowWidget:SetColor(0.75, 0.68, 0.42, 1)
+            arrowWidget:SetAngle(math.atan2(dx, -dy) + (GetPlayerFacing and GetPlayerFacing() or 0))
+            status:SetTextColor(0.86, 0.75, 0.48)
+            status:SetText(string.format("Другая зона: %d ярд. по прямой", math.floor(math.sqrt(dx * dx + dy * dy) + 0.5)))
+            return
+        end
+        arrowWidget:HideArrowGlyph()
         status:SetTextColor(0.86, 0.75, 0.48)
-        status:SetText("Цель в другой зоне (ПКМ - карта)")
+        status:SetText("Другая зона — ПКМ: открыть карту")
         return
     end
     if floor > 0 and (not GetPlayerDungeonMapLevel or GetPlayerDungeonMapLevel() ~= floor) then
@@ -182,11 +217,11 @@ local function update()
             arrowWidget:SetColor(0.36, 0.90, 0.98, 1)
             status:SetTextColor(0.84, 0.88, 0.94)
         end
-        status:SetText(string.format("%d ярд. | %.1f, %.1f", yds, p.x * 100, p.y * 100))
+        status:SetText(string.format("%s%d ярд. | %.1f, %.1f", p.isFallbackArea and "~" or "", yds, p.x * 100, p.y * 100))
     else
         arrowWidget:SetColor(1.00, 0.84, 0.30, 1)
         status:SetTextColor(0.84, 0.88, 0.94)
-        status:SetText(string.format("Направление к точке (%.1f, %.1f)", p.x * 100, p.y * 100))
+        status:SetText(string.format("Примерная точка (%.1f, %.1f)", p.x * 100, p.y * 100))
     end
     local facing = GetPlayerFacing and GetPlayerFacing() or 0
     arrowWidget:SetAngle(math.atan2(dx, -dy) + facing)
@@ -214,8 +249,12 @@ local function createPanel()
     end)
     panel:SetScript("OnMouseUp", function(_, btn)
         if btn == "RightButton" then
-            if A.OpenMap and A.db and A.db.map then
+            if A.OpenMap then
                 A:OpenMap()
+                if A.customWaypoint and SetMapByID then
+                    SetMapByID(A.customWaypoint.map)
+                    if A.RefreshMap then A:RefreshMap() end
+                elseif A.ShowSelectedQuestZone then A:ShowSelectedQuestZone() end
             elseif A.ToggleSettings then
                 A:ToggleSettings()
             end
@@ -410,22 +449,15 @@ function A:RefreshNavigation()
         if clearWayBtn then clearWayBtn:Show() end
     else
         if clearWayBtn then clearWayBtn:Hide() end
-        local old = quest == self.selected and points[current]
         quest, points = self.selected, self:MapPoints(self.selected)
         current = #points > 0 and 1 or 0
-        if current > 0 then
-            local foundSpecific = false
-            for i, p in ipairs(points) do
-                if p.kind == "object" then current = i foundSpecific = true break end
-            end
-            if not foundSpecific then
-                for i, p in ipairs(points) do
-                    if not p.isFallbackArea then current = i break end
-                end
-            end
-        end
+        local best, bestFallback
         for i, p in ipairs(points) do
-            if same(old, p) then current = i break end
+            local d = self:PointDistance(p)
+            local fallback = p.isFallbackArea and 1 or 0
+            if d and (not best or fallback < bestFallback or (fallback == bestFallback and d < best)) then
+                current, best, bestFallback = i, d, fallback
+            end
         end
     end
     panel:SetScale(self.db.scale)
@@ -446,6 +478,28 @@ function A:SetNavigationPoint(id, point)
             return
         end
     end
+end
+
+function A:FocusQuestObjective(id, objective)
+    local q = self.byID and self.byID[id]
+    if quest ~= id or self.customWaypoint or not q or not objective or objective.done then return false end
+    local index
+    for i, obj in ipairs(q.objectives or {}) do
+        if obj == objective then index = i break end
+    end
+    if not index then return false end
+    local best, distance
+    for _, point in ipairs(self:MapPoints(id)) do
+        if point.objIndex == index then
+            local d = self:PointDistance(point)
+            if not best or (d and (not distance or d < distance)) then
+                best, distance = point, d
+            end
+        end
+    end
+    if not best then return false end
+    self:SetNavigationPoint(id, best)
+    return true
 end
 
 function A:NextPoint(delta)

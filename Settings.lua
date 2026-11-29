@@ -220,16 +220,16 @@ local function populateLeftControls(parent, x, y, width)
     y = addColorRow(parent, x, y)
 
     y = addSectionHeader(parent, "Трекер и Совместимость с аддонами", x, y - 4, width)
-    y = addToggle(parent, "Автосовместимость без наложений", x, y,
+    y = addToggle(parent, "Учитывать другие аддоны", x, y,
         function() return A.db.autoCompat ~= false end,
         function(v) A.db.autoCompat = v end, width)
-    y = addToggle(parent, "Принудительно свой трекер SQM", x, y,
+    y = addToggle(parent, "Всегда показывать трекер аддона", x, y,
         function() return A.db.forceOwnTracker and true or false end,
         function(v) A.db.forceOwnTracker = v end, width)
     y = addToggle(parent, "Показывать панель трекера", x, y,
         function() return A.db.tracker end,
         function(v) A.db.tracker = v end, width)
-    y = addToggle(parent, "Скрывать завершённые задания", x, y,
+    y = addToggle(parent, "Скрывать готовые задания на карте", x, y,
         function() return A.db.hideComplete end,
         function(v) A.db.hideComplete = v end, width)
     y = addToggle(parent, "Прогресс группы по заданиям", x, y,
@@ -238,9 +238,12 @@ local function populateLeftControls(parent, x, y, width)
     y = addToggle(parent, "Подсветка самой выгодной награды", x, y,
         function() return A.db.rewardHighlight end,
         function(v) A.db.rewardHighlight = v if A.UpdateRewardHighlights then A:UpdateRewardHighlights() end end, width)
-    y = addToggle(parent, "Тосты прогресса и автопереход фокуса", x, y,
+    y = addToggle(parent, "Уведомлять о прогрессе задания", x, y,
         function() return A.db.questToasts end,
-        function(v) A.db.questToasts = v A.db.autoNextSolo = v end, width)
+        function(v) A.db.questToasts = v end, width)
+    y = addToggle(parent, "Автоматически выбирать следующее задание", x, y,
+        function() return A.db.autoNextSolo end,
+        function(v) A.db.autoNextSolo = v end, width)
     y = addToggle(parent, "Закрепить позицию и размер панелей", x, y,
         function() return A.db.locked end,
         function(v) A.db.locked = v end, width)
@@ -257,9 +260,15 @@ end
 
 local function populateRightControls(parent, x, y, width)
     y = addSectionHeader(parent, "Карта, Навигация и Миникарта", x, y, width)
-    y = addToggle(parent, "Включить современную карту", x, y,
-        function() return A.db.map end,
-        function(v) A.db.map = v end, width)
+    y = addToggle(parent, "Делиться найденными точками с группой и гильдией", x, y,
+        function() return A.db.shareLearned end,
+        function(v) A.db.shareLearned = v end, width)
+    y = addToggle(parent, "Обмен точками с группой", x, y,
+        function() return A.db.shareParty ~= false end,
+        function(v) A.db.shareParty = v end, width)
+    y = addToggle(parent, "Обмен точками с гильдией", x, y,
+        function() return A.db.shareGuild ~= false end,
+        function(v) A.db.shareGuild = v end, width)
     y = addToggle(parent, "Точки объектов и целей на миникарте", x, y,
         function() return A.db.minimapPins end,
         function(v) A.db.minimapPins = v end, width)
@@ -278,6 +287,12 @@ local function populateRightControls(parent, x, y, width)
     y = addToggle(parent, "Автопринятие и сдача (Shift - пауза)", x, y,
         function() return A.db.autoQuest end,
         function(v) A.db.autoQuest = v end, width)
+    y = addToggle(parent, "Сохранять тексты заданий, NPC и книг", x, y,
+        function() return A.db.recordTexts end,
+        function(v) A.db.recordTexts = v end, width)
+    local texts = U.Button(parent, "Библиотека текстов", 200, function() A:OpenReadingJournal() end, 22)
+    texts:SetPoint("TOPLEFT", x, y)
+    y = y - 28
     y = addToggle(parent, "Фильтр карты: Квестовые мобы", x, y,
         function() return A.db.filters.mob end,
         function(v) A.db.filters.mob = v end, width)
@@ -287,26 +302,31 @@ local function populateRightControls(parent, x, y, width)
     y = addToggle(parent, "Фильтр карты: Объекты", x, y,
         function() return A.db.filters.object end,
         function(v) A.db.filters.object = v end, width)
-    y = addToggle(parent, "Фильтр карты: Цветные области", x, y,
-        function() return A.db.filters.area end,
-        function(v) A.db.filters.area = v end, width)
     y = addToggle(parent, "Фильтр карты: Доступные квесты (!)", x, y,
         function() return A.db.filters.available ~= false end,
         function(v) A.db.filters.available = v end, width)
 
     y = addSectionHeader(parent, "Интерфейс и Стиль Retail", x, y - 4, width)
-    y = addStepper(parent, "Масштаб UI", x, y,
+    y = addStepper(parent, "Размер окон", x, y,
         function() return A.db.scale end,
         function(v) A.db.scale = math.floor(v * 100 + 0.5) / 100 end,
         0.05, 0.70, 1.50, function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end, width)
-    y = addStepper(parent, "Прозрачность UI", x, y,
+    y = addStepper(parent, "Непрозрачность окон", x, y,
         function() return A.db.alpha end,
         function(v) A.db.alpha = math.floor(v * 100 + 0.5) / 100 end,
         0.05, 0.35, 1.00, function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end, width)
-    y = addStepper(parent, "Прозрачность карты", x, y,
-        function() return A.db.mapAlpha end,
-        function(v) A.db.mapAlpha = math.floor(v * 100 + 0.5) / 100 end,
-        0.05, 0.40, 1.00, function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end, width)
+    y = addStepper(parent, "Непрозрачность фона трекера", x, y,
+        function() return A.db.trackerWindowAlpha end,
+        function(v) A.db.trackerWindowAlpha = math.floor(v * 100 + 0.5) / 100 end,
+        0.05, 0, 1, function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end, width)
+    y = addStepper(parent, "Непрозрачность текста трекера", x, y,
+        function() return A.db.trackerTextAlpha end,
+        function(v) A.db.trackerTextAlpha = math.floor(v * 100 + 0.5) / 100 end,
+        0.05, 0.10, 1, function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end, width)
+    y = addStepper(parent, "Сколько точек показывать", x, y,
+        function() return A.db.pinDensity end,
+        function(v) A.db.pinDensity = v end,
+        25, 25, 100, function(v) return v .. "%" end, width)
     y = addToggle(parent, "Плавные анимации панелей", x, y,
         function() return A.db.animations end,
         function(v) A.db.animations = v end, width)
@@ -317,7 +337,7 @@ end
 local function buildSettingsWindow()
     window = U.Panel("SirusQuestModernSettings", UIParent)
     window:Hide()
-    window:SetFrameStrata("DIALOG")
+    window:SetFrameStrata("FULLSCREEN_DIALOG")
     window:SetSize(548, 612)
     window:SetPoint("CENTER")
     window:EnableMouse(true)
@@ -338,8 +358,20 @@ local function buildSettingsWindow()
     local close = U.Button(window, "X", 24, function() window:Hide() end, 20)
     close:SetPoint("TOPRIGHT", -10, -10)
 
-    populateLeftControls(window, 16, -44, 248)
-    populateRightControls(window, 284, -44, 248)
+    local controlsScroll = CreateFrame("ScrollFrame", nil, window)
+    controlsScroll:SetPoint("TOPLEFT", 10, -42)
+    controlsScroll:SetPoint("BOTTOMRIGHT", -10, 44)
+    local controls = CreateFrame("Frame", nil, controlsScroll)
+    controls:SetWidth(528)
+    controlsScroll:SetScrollChild(controls)
+    local leftEnd = populateLeftControls(controls, 6, -2, 248)
+    local rightEnd = populateRightControls(controls, 274, -2, 248)
+    controls:SetHeight(math.max(526, -math.min(leftEnd, rightEnd) + 12))
+    controlsScroll:EnableMouseWheel(true)
+    controlsScroll:SetScript("OnMouseWheel", function(self, delta)
+        local limit = math.max(0, controls:GetHeight() - self:GetHeight())
+        self:SetVerticalScroll(math.max(0, math.min(limit, self:GetVerticalScroll() - delta * 36)))
+    end)
 
     local resetPos = U.Button(window, "Сбросить позиции", 126, function()
         A.db.x, A.db.y = 32, -210
@@ -349,8 +381,8 @@ local function buildSettingsWindow()
     end, 22)
     resetPos:SetPoint("BOTTOMLEFT", 16, 12)
 
-    local diagBtn = U.Button(window, "Диагностика", 104, function()
-        if A.OpenDebug then A:OpenDebug() end
+    local diagBtn = U.Button(window, "Мои точки", 104, function()
+        if A.OpenLearnedJournal then A:OpenLearnedJournal() end
     end, 22)
     diagBtn:SetPoint("LEFT", resetPos, "RIGHT", 8, 0)
 
@@ -564,7 +596,7 @@ function A:InitMinimapButton()
         GameTooltip:ClearLines()
         GameTooltip:AddLine("Sirus Quest Modern", 0.98, 0.86, 0.48)
         GameTooltip:AddLine("ЛКМ: Окно настроек аддона", 0.90, 0.92, 0.96)
-        GameTooltip:AddLine("ПКМ: Современная карта заданий", 0.90, 0.92, 0.96)
+        GameTooltip:AddLine("ПКМ: Открыть карту мира", 0.90, 0.92, 0.96)
         GameTooltip:AddLine("Перетаскивание: Переместить по миникарте", 0.65, 0.70, 0.78)
         GameTooltip:Show()
     end)

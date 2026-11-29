@@ -1,5 +1,5 @@
 local A = {
-    version = "1.3.1",
+    version = "1.4.0",
     quests = {},
     byID = {},
     byTitle = {},
@@ -23,7 +23,6 @@ local flags = {
     forceOwnTracker = false,
     tracker = true,
     hideComplete = false,
-    map = true,
     navigation = true,
     locked = false,
     animations = true,
@@ -39,6 +38,11 @@ local flags = {
     chatWaypoints = true,
     showAllAvailableLevels = false,
     autoQuest = false,
+    recordTexts = true,
+    replaceMap = false,
+    shareLearned = true,
+    shareParty = true,
+    shareGuild = true,
 }
 
 local function clamp(value, default, low, high)
@@ -49,8 +53,12 @@ end
 A.Clamp = clamp
 
 function A:ResetSettings()
+    local old = self.db or {}
     SirusQuestModernDB = nil
     self:LoadSettings()
+    for _, key in ipairs({ "learnedNPCs", "learnedSpawns", "learnedObjects", "learnedAvailable", "readingJournal" }) do
+        if type(old[key]) == "table" then self.db[key] = old[key] end
+    end
     if self.ApplyTheme then self:ApplyTheme() end
     self:ApplyWorldGlowSettings()
     self:RefreshViews()
@@ -125,7 +133,8 @@ function A:LoadSettings()
     end
     db.scale = clamp(db.scale, 1, 0.7, 1.5)
     db.alpha = clamp(db.alpha, 0.94, 0.35, 1)
-    db.mapAlpha = clamp(db.mapAlpha, 0.96, 0.40, 1)
+    db.trackerWindowAlpha = clamp(db.trackerWindowAlpha, db.alpha, 0, 1)
+    db.trackerTextAlpha = clamp(db.trackerTextAlpha, db.alpha, 0.1, 1)
     db.iconSize = math.floor(clamp(db.iconSize, 16, 12, 28) + 0.5)
     db.width = clamp(db.width, 304, 220, 460)
     db.height = clamp(db.height, 360, 160, 660)
@@ -146,10 +155,13 @@ function A:LoadSettings()
         if type(db.filters[kind]) ~= "boolean" then db.filters[kind] = true end
     end
     if type(db.collapsed) ~= "table" then db.collapsed = {} end
+    if type(db.targetQuests) ~= "table" then db.targetQuests = {} end
+    db.pinDensity = clamp(db.pinDensity, 100, 25, 100)
     if type(db.learnedNPCs) ~= "table" then db.learnedNPCs = {} end
     if type(db.learnedSpawns) ~= "table" then db.learnedSpawns = {} end
     if type(db.learnedObjects) ~= "table" then db.learnedObjects = {} end
     if type(db.learnedAvailable) ~= "table" then db.learnedAvailable = {} end
+    if type(db.readingJournal) ~= "table" then db.readingJournal = {} end
     if type(db.savedWatches) ~= "table" then db.savedWatches = {} end
     if type(db.manualUnwatch) ~= "table" then db.manualUnwatch = {} end
     if type(db.soloQuest) ~= "number" or db.soloQuest <= 0 then db.soloQuest = nil end
@@ -169,7 +181,7 @@ function A:IsQuestCompletedOrActive(questID)
     if self.completedQuests and self.completedQuests[questID] then return true end
     if type(_G.IsQuestCompleted) == "function" then
         local ok, done = pcall(_G.IsQuestCompleted, questID)
-        if ok and done then return true end
+        if ok and done and done ~= 0 then return true end
     end
     return false
 end
@@ -261,6 +273,14 @@ function A:GetCompatState()
     if mapster then detected[#detected + 1] = "Mapster" end
     if pawn then detected[#detected + 1] = "Pawn" end
 
+    local hasCompletedQuest = false
+    for _, quest in ipairs(self.quests or {}) do
+        if quest.complete and not quest.failed then
+            hasCompletedQuest = true
+            break
+        end
+    end
+
     return {
         auto = auto,
         narci = narci,
@@ -270,7 +290,7 @@ function A:GetCompatState()
         tomtom = tomtom,
         pawn = pawn,
         squareMinimap = squareMinimap,
-        suppressOwnTracker = auto and not (self.db and self.db.forceOwnTracker) and extTracker,
+        suppressOwnTracker = auto and not (self.db and self.db.forceOwnTracker) and extTracker and not hasCompletedQuest,
         hideNativeTracker = self.db and self.db.tracker and self.db.forceOwnTracker and true or false,
         skipPlateIcons = auto and questiePlateIcons,
         skipGenericMapPins = auto and questieMapPins,
@@ -407,39 +427,49 @@ function A:PerformScan()
                 doneMap[j] = obj.done and true or false
                 curMap[j] = tonumber(obj.cur) or 0
             end
-            prevSnap[q.id] = { complete = q.complete, zone = q.zone, doneMap = doneMap, curMap = curMap }
+            prevSnap[q.id] = { complete = q.complete, zone = q.zone, doneMap = doneMap, curMap = curMap, points = self.MapPoints and self:MapPoints(q.id) or {} }
         end
     end
 
     if self.ScanQuests then self:ScanQuests() end
     self.scans = self.scans + 1
 
-    -- Track per-spot static object pickups: when an item objective's count increases, mark the static spot
-    -- at the player's current position as picked up so its bright highlight turns off immediately!
+    -- Hide only the nearest known spawn for the objective whose counter changed.
     if hadPriorScan then
         for _, q in ipairs(self.quests) do
             local prev = prevSnap[q.id]
             if q.complete or q.failed then
                 self.lootedObjectSpots[q.id] = nil
-            elseif prev then
-                local progressed = false
+            elseif prev and GetCurrentMapAreaID and GetPlayerMapPosition then
+                local progressed = {}
                 for j, obj in ipairs(q.objectives) do
-                    local prevCur = prev.curMap and prev.curMap[j] or 0
-                    local nowCur = tonumber(obj.cur) or 0
-                    if (nowCur > prevCur) or (obj.done and not prev.doneMap[j]) then
-                        progressed = true
-                        break
+                    if (tonumber(obj.cur) or 0) > (prev.curMap[j] or 0) or (obj.done and not prev.doneMap[j]) then
+                        progressed[j] = true
                     end
                 end
-                if progressed and GetCurrentMapAreaID and GetPlayerMapPosition then
+                if next(progressed) then
                     if self.EnsureLivePlayerZone then self:EnsureLivePlayerZone() end
-                    local pMap = GetCurrentMapAreaID()
-                    local pFloor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
-                    local px, py = GetPlayerMapPosition("player")
-                    if pMap and pMap > 0 and type(px) == "number" and type(py) == "number" and (px ~= 0 or py ~= 0) then
-                        self.lootedObjectSpots[q.id] = self.lootedObjectSpots[q.id] or {}
-                        local list = self.lootedObjectSpots[q.id]
-                        list[#list + 1] = { map = pMap, floor = pFloor, x = px, y = py }
+                    local map = GetCurrentMapAreaID()
+                    local floor = GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel() or 0
+                    local x, y = GetPlayerMapPosition("player")
+                    if map and map > 0 and type(x) == "number" and type(y) == "number" and (x ~= 0 or y ~= 0) then
+                        for objIndex in pairs(progressed) do
+                            local nearest, best = nil, 0.016 * 0.016
+                            for _, pt in ipairs(prev.points) do
+                                if (pt.kind == "mob" or pt.kind == "object") and pt.objIndex == objIndex
+                                    and pt.map == map and (pt.floor or 0) == floor then
+                                    local dx, dy = pt.x - x, pt.y - y
+                                    local distance = dx * dx + dy * dy
+                                    if distance < best then nearest, best = pt, distance end
+                                end
+                            end
+                            if nearest then
+                                local list = self.lootedObjectSpots[q.id] or {}
+                                self.lootedObjectSpots[q.id] = list
+                                list[#list + 1] = { map = map, floor = floor, x = nearest.x, y = nearest.y,
+                                    kind = nearest.kind, objIndex = objIndex, expires = (GetTime and GetTime() or 0) + 150 }
+                            end
+                        end
                     end
                 end
             end
@@ -557,7 +587,6 @@ local nativePOIHooked = false
 local poiDisplayHooked = false
 local trackerHeaderHooked = false
 local questLogHooked = false
-local worldMapSelectHooked = false
 local worldMapRowClickHooked = false
 
 local function recordNpcAvailableQuest(questID, title, level, isDaily)
@@ -571,6 +600,8 @@ local function recordNpcAvailableQuest(questID, title, level, isDaily)
     if type(x) ~= "number" or type(y) ~= "number" or (x == 0 and y == 0) then return end
     local giver = (UnitName and (UnitName("npc") or UnitName("target"))) or "Квестодатель"
     local qid = tonumber(questID) or 0
+    isDaily = isDaily and isDaily ~= 0
+    if qid > 0 and A.ShareDiscovery then A:ShareDiscovery("A", qid, map, math.floor(x * 1000 + 0.5) / 10, math.floor(y * 1000 + 0.5) / 10, tonumber(level) or 1, title, giver, isDaily and 1 or 0) end
     A.db.learnedAvailable = A.db.learnedAvailable or {}
     local zoneList = A.db.learnedAvailable[map]
     if not zoneList then
@@ -770,14 +801,8 @@ function A:InstallUniversalBridges()
         end)
     end
 
-    -- Bridge stock/NarciUI/Mapster WorldMapFrame quest list & POI selection -> A:SelectQuest & number click -> Solo+Arrow
-    if not worldMapSelectHooked and type(hooksecurefunc) == "function" and type(_G.WorldMapFrame_SelectQuestFrame) == "function" then
-        worldMapSelectHooked = true
-        hooksecurefunc("WorldMapFrame_SelectQuestFrame", function(questFrame)
-            local qid = questFrame and tonumber(questFrame.questId)
-            if qid and qid > 0 then A:SelectQuest(qid) end
-        end)
-    end
+    -- Handle actual quest-row clicks; SelectQuestFrame is also called by the
+    -- client while rebuilding the map and would replace the user's selection.
     if not worldMapRowClickHooked and type(hooksecurefunc) == "function" and type(_G.WorldMapQuestFrame_OnMouseUp) == "function" then
         worldMapRowClickHooked = true
         hooksecurefunc("WorldMapQuestFrame_OnMouseUp", function(questFrame, button)
@@ -820,6 +845,7 @@ events:RegisterEvent("QUEST_LOG_UPDATE")
 events:RegisterEvent("QUEST_WATCH_UPDATE")
 events:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
 events:RegisterEvent("PLAYER_LEVEL_UP")
+events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 events:RegisterEvent("PARTY_MEMBERS_CHANGED")
 events:RegisterEvent("GOSSIP_SHOW")
 events:RegisterEvent("QUEST_GREETING")
@@ -847,6 +873,7 @@ events:SetScript("OnEvent", function(_, event, arg)
     elseif event == "QUEST_QUERY_COMPLETE" then
         A:RefreshCompletedQuestsCache()
         if A.RefreshMap then A:RefreshMap() end
+        if A.RefreshTracker then A:RefreshTracker() end
         return
     elseif event == "QUEST_ACCEPTED" then
         -- Clear quest-giver waypoint if player just picked up a quest
@@ -883,17 +910,28 @@ events:SetScript("OnEvent", function(_, event, arg)
             local qid = GetQuestID and GetQuestID() or nil
             recordNpcAvailableQuest(qid, GetTitleText(), nil, QuestIsDaily and QuestIsDaily())
         end
-        if A.db and A.db.autoQuest and not (IsShiftKeyDown and IsShiftKeyDown()) then
-            if event == "QUEST_DETAIL" and AcceptQuest then
-                if not QuestGetAutoAccept or not QuestGetAutoAccept() then AcceptQuest() end
-            elseif event == "QUEST_PROGRESS" and IsQuestCompletable and CompleteQuest then
-                if IsQuestCompletable() then CompleteQuest() end
-            elseif event == "QUEST_COMPLETE" and GetNumQuestChoices and GetQuestReward then
-                local choices = GetNumQuestChoices() or 0
-                if choices <= 1 then GetQuestReward(choices == 1 and 1 or nil) end
-            end
-        end
+        if A.AutoQuestEvent then A:AutoQuestEvent(event) end
         return
     end
     A:QueueScan()
+end)
+
+-- Restore cleared spawn markers after their estimated respawn time.
+local respawnTimer = CreateFrame("Frame")
+local respawnElapsed = 0
+respawnTimer:SetScript("OnUpdate", function(_, dt)
+    respawnElapsed = respawnElapsed + (dt or 0)
+    if respawnElapsed < 1 then return end
+    respawnElapsed = 0
+    local now, changed = GetTime and GetTime() or 0, false
+    for id, spots in pairs(A.lootedObjectSpots) do
+        for i = #spots, 1, -1 do
+            if spots[i].expires and spots[i].expires <= now then
+                table.remove(spots, i)
+                changed = true
+            end
+        end
+        if #spots == 0 then A.lootedObjectSpots[id] = nil end
+    end
+    if changed then A:RefreshViews() end
 end)
